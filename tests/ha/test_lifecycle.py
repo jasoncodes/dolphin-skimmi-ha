@@ -4,10 +4,11 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from bleak import BleakError
+from homeassistant.components.vacuum.const import VacuumEntityFeature
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -25,6 +26,7 @@ from custom_components.dolphin_skimmi.const import (
     DOMAIN,
     LOG_NOTIFY_CHAR,
     PROTOCOL_NOTIFY_CHAR,
+    STAY_CONNECTED_OVERRIDE_SECONDS,
 )
 from custom_components.dolphin_skimmi.coordinator import (
     ControlAckTimeout,
@@ -37,7 +39,7 @@ from custom_components.dolphin_skimmi.protocol import (
     crc_trailer,
     encode_debug_record,
 )
-from custom_components.dolphin_skimmi.telemetry import SensorKey
+from custom_components.dolphin_skimmi.telemetry import SensorKey, SystemStatus
 
 ADDRESS = "02:11:22:33:44:77"
 TITLE = "SKIMMI01"
@@ -67,6 +69,31 @@ SENSOR_ENTITY_IDS = (
     "sensor.skimmi01_cleaning_cycle_counter",
     "sensor.skimmi01_charging_counter",
 )
+NUMBER_ENTITY_IDS = (
+    "number.skimmi01_clean_duration",
+    "number.skimmi01_daytime_delay",
+    "number.skimmi01_nighttime_delay",
+)
+START_MODE_BUTTON_ENTITY_IDS = (
+    "button.skimmi01_start_eco",
+    "button.skimmi01_start_edge_free",
+    "button.skimmi01_start_edge_only",
+    "button.skimmi01_start_leaves_capture",
+)
+STOP_BUTTON_ENTITY_ID = "button.skimmi01_stop"
+DIAGNOSTIC_BUTTON_ENTITY_IDS = (
+    "button.skimmi01_temporary_connect",
+    "button.skimmi01_temporary_disconnect",
+    "button.skimmi01_update_quick",
+    "button.skimmi01_update_full",
+)
+PICKUP_BUTTON_ENTITY_IDS = (
+    "button.skimmi01_pickup_cancel",
+    "button.skimmi01_pickup_come_over",
+    "button.skimmi01_pickup_spin",
+)
+
+
 class FakeClient:
     """Minimal connected client used by the coordinator presentation tests."""
 
@@ -233,6 +260,28 @@ async def test_setup_creates_all_entities_with_stable_metadata(
     assert hass.states.get("sensor.skimmi01_connection_reason").state == (
         "stay_connected"
     )
+    assert (
+        hass.states.get("button.skimmi01_temporary_disconnect").state == "unavailable"
+    )
+    assert hass.states.get("button.skimmi01_temporary_connect").state == ("unavailable")
+    assert hass.states.get("button.skimmi01_update_quick").state != "unavailable"
+    assert hass.states.get("button.skimmi01_update_full").state != "unavailable"
+    assert {
+        entity_id: hass.states.get(entity_id).state
+        for entity_id in PICKUP_BUTTON_ENTITY_IDS
+    } == {entity_id: "unknown" for entity_id in PICKUP_BUTTON_ENTITY_IDS}
+    assert {
+        entity_id: hass.states.get(entity_id).state
+        for entity_id in START_MODE_BUTTON_ENTITY_IDS
+    } == {entity_id: "unknown" for entity_id in START_MODE_BUTTON_ENTITY_IDS}
+    assert hass.states.get(STOP_BUTTON_ENTITY_ID).state == "unknown"
+    assert hass.states.get("vacuum.skimmi01").state == "unknown"
+    assert hass.states.get("vacuum.skimmi01").attributes["supported_features"] == int(
+        VacuumEntityFeature.STATE | VacuumEntityFeature.START | VacuumEntityFeature.STOP
+    )
+    assert {
+        entity_id: hass.states.get(entity_id).state for entity_id in NUMBER_ENTITY_IDS
+    } == {entity_id: "unknown" for entity_id in NUMBER_ENTITY_IDS}
     for entity_id in SENSOR_ENTITY_IDS:
         if entity_id in {
             "sensor.skimmi01_drive_command",
@@ -300,12 +349,47 @@ async def test_setup_creates_all_entities_with_stable_metadata(
         entity = registry.async_get(entity_id)
         assert entity is not None
         assert entity.entity_category is None
+    for entity_id in DIAGNOSTIC_BUTTON_ENTITY_IDS:
+        entity = registry.async_get(entity_id)
+        assert entity is not None
+        assert entity.entity_category is EntityCategory.DIAGNOSTIC
+    for entity_id in (
+        START_MODE_BUTTON_ENTITY_IDS
+        + PICKUP_BUTTON_ENTITY_IDS
+        + (STOP_BUTTON_ENTITY_ID,)
+    ):
+        entity = registry.async_get(entity_id)
+        assert entity is not None
+        assert entity.entity_category is None
+    for entity_id in NUMBER_ENTITY_IDS:
+        number = registry.async_get(entity_id)
+        assert number is not None
+        assert number.entity_category is EntityCategory.CONFIG
+        assert hass.states.get(entity_id).attributes["unit_of_measurement"] == "min"
+    assert {
+        registry.async_get(entity_id).original_name for entity_id in NUMBER_ENTITY_IDS
+    } == {"Clean duration", "Daytime delay", "Nighttime delay"}
+    assert {
+        entity_id: hass.states.get(entity_id).attributes["icon"]
+        for entity_id in NUMBER_ENTITY_IDS
+    } == {
+        "number.skimmi01_clean_duration": "mdi:timer",
+        "number.skimmi01_daytime_delay": "mdi:weather-sunny",
+        "number.skimmi01_nighttime_delay": "mdi:weather-night",
+    }
+    assert registry.async_get("button.skimmi01_update_quick").original_name == (
+        "Update quick"
+    )
+    assert registry.async_get("button.skimmi01_update_full").original_name == (
+        "Update full"
+    )
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
 
 @pytest.mark.parametrize("connected,recover", [(False, False), (True, False), (True, True)])
 async def test_advertisement_rssi_expires_after_one_minute(
@@ -961,6 +1045,100 @@ async def test_periodic_poll_reconnect_keeps_last_vacuum_activity_visible(
     await coordinator.async_shutdown()
 
 
+async def test_scheduled_state_expires_and_recovers_incrementally(
+    hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger="dolphin_skimmi")
+    entry = make_entry(mode=CONNECTION_MODE_ADAPTIVE, poll_interval=1)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    assert hass.states.get("vacuum.skimmi01").state == "unavailable"
+    assert hass.states.get("sensor.skimmi01_drive_command").state == "unavailable"
+    received_at = coordinator.telemetry._wall_clock()
+    for key, value in {
+        SensorKey.BATTERY_SOC: 80,
+        SensorKey.CONSUMPTION_CURRENT: 0.043,
+        SensorKey.CHARGE_CURRENT: 0.005,
+        SensorKey.SOFTWARE_VERSION: "21.20",
+        SensorKey.LAST_FULL_UPDATE: received_at,
+    }.items():
+        coordinator.telemetry._publish(
+            key,
+            value,
+            available=True,
+            source="poll",
+            received_at=received_at,
+        )
+    status = SystemStatus(7, 0, 45, 0, 0x11, 0, 80)
+    coordinator.telemetry._accept_system_status(status)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("vacuum.skimmi01").state == "idle"
+    assert hass.states.get("sensor.skimmi01_battery_soc").state == "80"
+    assert hass.states.get("sensor.skimmi01_consumption_current").state == "unknown"
+    assert hass.states.get("sensor.skimmi01_charge_current").state == "unknown"
+    assert hass.states.get("sensor.skimmi01_charge_current_diagnostic").state == "0.005"
+    assert hass.states.get("sensor.skimmi01_drive_command").state == "stopped"
+
+    stale_cancel = coordinator._scheduled_state_stale_cancel
+    assert stale_cancel is not None
+    stale_cancel()
+    coordinator._scheduled_state_stale_cancel = None
+    coordinator._async_expire_scheduled_state(received_at)
+    await hass.async_block_till_done()
+    assert (
+        sum("scheduled telemetry unavailable" in message for message in caplog.messages)
+        == 1
+    )
+
+    assert hass.states.get("vacuum.skimmi01").state == "unavailable"
+    for entity_id in (
+        "sensor.skimmi01_battery_soc",
+        "sensor.skimmi01_consumption_current",
+        "sensor.skimmi01_charge_current",
+        "sensor.skimmi01_drive_command",
+    ):
+        assert hass.states.get(entity_id).state == "unavailable"
+    assert hass.states.get("sensor.skimmi01_last_quick_update").state != "unavailable"
+    assert hass.states.get("sensor.skimmi01_last_full_update").state != "unavailable"
+    assert hass.states.get("binary_sensor.skimmi01_connection_status").state == "off"
+    assert hass.states.get("button.skimmi01_update_quick").state != "unavailable"
+    assert hass.states.get("button.skimmi01_update_full").state != "unavailable"
+    assert (
+        hass.states.get("button.skimmi01_temporary_disconnect").state == "unavailable"
+    )
+    assert all(
+        hass.states.get(entity_id).state == "unavailable"
+        for entity_id in NUMBER_ENTITY_IDS
+    )
+
+    coordinator.telemetry._publish(
+        SensorKey.BATTERY_SOC,
+        79,
+        available=True,
+        source="poll",
+        received_at=received_at,
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_battery_soc").state == "unavailable"
+    coordinator.telemetry._accept_system_status(status)
+    await hass.async_block_till_done()
+    assert (
+        sum("scheduled telemetry recovered" in message for message in caplog.messages)
+        == 1
+    )
+    assert hass.states.get("vacuum.skimmi01").state == "idle"
+    assert hass.states.get("sensor.skimmi01_battery_soc").state == "79"
+    assert hass.states.get("sensor.skimmi01_consumption_current").state == "unknown"
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def test_scheduled_currents_show_only_fresh_held_values(
     hass: HomeAssistant,
 ) -> None:
@@ -1325,6 +1503,290 @@ async def test_manual_status_holds_connection_in_polling_mode(
     await coordinator.async_shutdown()
 
 
+async def test_temporary_connect_is_enabled_while_disconnected(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_POLLING)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+
+    assert hass.states.get("button.skimmi01_temporary_connect").state != ("unavailable")
+
+    service_info = SimpleNamespace(device=object(), time=hass.loop.time(), rssi=-70)
+    with (
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.bluetooth.async_last_service_info",
+            return_value=service_info,
+        ),
+        patch.object(coordinator._debounced_poll, "async_schedule_call") as schedule,
+    ):
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": "button.skimmi01_temporary_connect"},
+            blocking=True,
+        )
+
+    assert coordinator._stay_connected_override_pending
+    schedule.assert_called_once_with()
+
+    client = FakeClient()
+    with patch(
+        "custom_components.dolphin_skimmi.coordinator.establish_connection",
+        new=AsyncMock(return_value=client),
+    ):
+        await coordinator._async_poll_device(service_info)
+    await hass.async_block_till_done()
+
+    assert coordinator.connected
+    assert not coordinator._stay_connected_override_pending
+    assert coordinator.stay_connected_override_active
+    assert coordinator._probe_timeout_cancel is None
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_refresh_and_temporary_disconnect_are_separate_buttons(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ADAPTIVE)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+
+    assert hass.states.get("button.skimmi01_update_quick").state != "unavailable"
+    assert (
+        hass.states.get("button.skimmi01_temporary_disconnect").state == "unavailable"
+    )
+
+    service_info = SimpleNamespace(device=object(), time=hass.loop.time(), rssi=-70)
+    with (
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.bluetooth.async_last_service_info",
+            return_value=service_info,
+        ),
+        patch.object(coordinator._debounced_poll, "async_schedule_call") as schedule,
+    ):
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": "button.skimmi01_update_quick"},
+            blocking=True,
+        )
+    schedule.assert_called_once_with()
+
+    client = FakeClient()
+    coordinator._client = client
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get("button.skimmi01_temporary_disconnect").state == (
+        "unavailable"
+    )
+
+    coordinator.last_system_status = SimpleNamespace(
+        operating_state="idle",
+        operating_mode="idle",
+        charge_source="ac_adapter",
+        cleaning_program="eco",
+    )
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get("button.skimmi01_temporary_disconnect").state == (
+        "unavailable"
+    )
+
+    coordinator.last_system_status = SimpleNamespace(
+        operating_state="active",
+        operating_mode="cleaning",
+        charge_source="not_charging",
+        cleaning_program="eco",
+    )
+    coordinator._adaptive_holding = True
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert (
+        hass.states.get("button.skimmi01_temporary_disconnect").state != "unavailable"
+    )
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": "button.skimmi01_temporary_disconnect"},
+        blocking=True,
+    )
+    assert client.disconnect_calls == 1
+    assert coordinator._temporary_disconnect_until is not None
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_stay_connected_override_holds_low_charge_session_until_expiry(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ADAPTIVE)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    coordinator._snapshot_status_received = True
+    coordinator._snapshot_battery_received = True
+    coordinator.last_system_status = SimpleNamespace(
+        operating_state="idle",
+        operating_mode="idle",
+        charge_source="ac_adapter",
+        cleaning_program="eco",
+        error_code=0,
+    )
+    coordinator.telemetry._publish(
+        SensorKey.CHARGE_CURRENT,
+        0.05,
+        available=True,
+        source="log",
+        received_at=coordinator.telemetry._wall_clock(),
+    )
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+
+    assert hass.states.get("button.skimmi01_temporary_connect").state != "unavailable"
+    coordinator._activate_stay_connected_override()
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+
+    assert coordinator.stay_connected_override_active
+    assert coordinator._stay_connected_override_until is not None
+    assert coordinator._stay_connected_override_until >= (
+        hass.loop.time() + STAY_CONNECTED_OVERRIDE_SECONDS - 1
+    )
+    assert coordinator.temporary_disconnect_available
+    assert coordinator._stay_connected_override_cancel is not None
+    coordinator._handle_battery_log()
+    await hass.async_block_till_done()
+    assert coordinator.connected
+    assert client.disconnect_calls == 0
+
+    timer_cancel = coordinator._stay_connected_override_cancel
+    assert timer_cancel is not None
+    timer_cancel()
+    coordinator._stay_connected_override_until = hass.loop.time() - 1
+    await coordinator._async_expire_stay_connected_override(
+        coordinator.telemetry._wall_clock()
+    )
+    await hass.async_block_till_done()
+
+    assert not coordinator.stay_connected_override_active
+    assert client.disconnect_calls == 1
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [ConnectionReason.MANUAL, ConnectionReason.CLEANING, ConnectionReason.CONFIG],
+)
+async def test_temporary_connect_takes_lease_on_existing_connection(
+    hass: HomeAssistant, reason: ConnectionReason
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ADAPTIVE)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    # Model completed setup, which clears the initial pending poll.
+    coordinator._poll_pending = False
+    lease = coordinator._connection_manager.acquire(reason)
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    previous_reason = coordinator.connection_reason
+
+    with patch.object(coordinator, "async_quick_update") as quick_update:
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": "button.skimmi01_temporary_connect"},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+    quick_update.assert_not_called()
+    assert coordinator._client is client
+    assert coordinator.stay_connected_override_active
+    assert (
+        ConnectionReason.TEMPORARY_OVERRIDE in coordinator._connection_manager.reasons
+    )
+    assert reason in coordinator._connection_manager.reasons
+    assert hass.states.get("sensor.skimmi01_connection_reason").state == "temporary"
+    assert hass.states.get("button.skimmi01_temporary_connect").state == "unavailable"
+    with pytest.raises(HomeAssistantError):
+        await coordinator.async_stay_connected_override()
+
+    coordinator._stay_connected_override_cancel()
+    coordinator._stay_connected_override_until = hass.loop.time() - 1
+    with patch.object(coordinator, "_evaluate_snapshot_connection"):
+        await coordinator._async_expire_stay_connected_override(
+            coordinator.telemetry._wall_clock()
+        )
+    assert coordinator.connection_reason == previous_reason
+    assert coordinator.stay_connected_override_available
+    lease.release()
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_temporary_connect_button_is_unavailable_while_busy(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ADAPTIVE)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+
+    coordinator = entry.runtime_data
+    entity_id = "button.skimmi01_temporary_connect"
+    assert hass.states.get(entity_id).state != "unavailable"
+
+    coordinator._snapshot_connecting = True
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unavailable"
+
+    coordinator._snapshot_connecting = False
+    coordinator._client = FakeClient()
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state != "unavailable"
+
+    coordinator._activate_stay_connected_override()
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unavailable"
+
+    coordinator._clear_stay_connected_override()
+    coordinator._client = None
+    coordinator._stay_connected_override_pending = True
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "unavailable"
+
+    coordinator._stay_connected_override_pending = False
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state != "unavailable"
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def test_stay_connected_override_clears_on_natural_disconnect(
     hass: HomeAssistant,
 ) -> None:
@@ -1437,6 +1899,119 @@ async def test_lost_manual_session_reconnects_even_in_on_demand_mode(
     timer_cancel.assert_called_once_with()
 
 
+async def test_sensor_values_unknowns_and_disconnect_availability(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+
+    coordinator.telemetry.handle_debug_notification(
+        None,
+        encode_debug_record(
+            b"[I] 41251: [Manager] Bat: v 11464, curr -681, temp 263, "
+            b"soc 82, pv 11634, chgCur 5\r\n"
+        ),
+    )
+    status_body = bytes([0x50, 2, 1, 3, 0, 12, 0, 45, 0, 0, 0, 0, 0xCC, 0, 0x11, 0])
+    coordinator.telemetry.handle_protocol_notification(
+        None, response_frame("0701", status_body)
+    )
+    device_info_body = bytes.fromhex(
+        "5008534b494d4d493031000000000000000000000000"
+        "1500140001004a0100a4002a0065000b0000"
+    )
+    coordinator.telemetry.handle_protocol_notification(
+        None, response_frame("1300", device_info_body)
+    )
+    await hass.async_block_till_done()
+
+    expected = {
+        "sensor.skimmi01_battery_voltage": "11.464",
+        "sensor.skimmi01_consumption_current": "-0.681",
+        "sensor.skimmi01_battery_temperature": "26.3",
+        "sensor.skimmi01_battery_soc": "82",
+        "sensor.skimmi01_pv_voltage": "11.634",
+        "sensor.skimmi01_charge_current": "0.005",
+        "sensor.skimmi01_charge_current_diagnostic": "0.005",
+        "sensor.skimmi01_device_uptime": "41.251",
+        "sensor.skimmi01_operating_state": "active",
+        "sensor.skimmi01_operating_mode": "cleaning",
+        "sensor.skimmi01_charge_source": "ac_adapter",
+        "sensor.skimmi01_cycle_duration": "45",
+        "sensor.skimmi01_cycle_completion_time": "unknown",
+        "sensor.skimmi01_cleaning_program": "eco",
+        "sensor.skimmi01_error_code": "0xcc",
+        "sensor.skimmi01_connection_reason": "stay_connected",
+        "sensor.skimmi01_advertisement_rssi": "unknown",
+        "sensor.skimmi01_drive_command": "stopped",
+        "sensor.skimmi01_front_paddle_command": "stopped",
+        "sensor.skimmi01_pcb_operating_hours": "164.7",
+        "sensor.skimmi01_cleaning_cycle_counter": "101",
+        "sensor.skimmi01_charging_counter": "11",
+    }
+    assert {
+        entity_id: hass.states.get(entity_id).state
+        for entity_id in SENSOR_ENTITY_IDS
+        if entity_id
+        not in {
+            "sensor.skimmi01_last_quick_update",
+            "sensor.skimmi01_last_full_update",
+        }
+    } == expected
+    assert hass.states.get("sensor.skimmi01_last_quick_update").state != "unknown"
+    assert hass.states.get("sensor.skimmi01_last_full_update").state != "unknown"
+    assert hass.states.get("sensor.skimmi01_battery_soc").state != "12"
+    assert hass.states.get("vacuum.skimmi01").state == "cleaning"
+    assert all(
+        hass.states.get(entity_id).state == "unknown" for entity_id in NUMBER_ENTITY_IDS
+    )
+
+    coordinator.telemetry._publish(
+        "pv_voltage",
+        None,
+        available=True,
+        source="poll",
+        received_at=coordinator.telemetry._wall_clock(),
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_pv_voltage").state == "unknown"
+
+    coordinator._async_connection_lost()
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.skimmi01_connection_status").state == "off"
+    assert (
+        hass.states.get("button.skimmi01_temporary_disconnect").state == "unavailable"
+    )
+    assert all(
+        hass.states.get(entity_id).state == "unavailable"
+        for entity_id in SENSOR_ENTITY_IDS
+        if entity_id
+        not in {
+            "sensor.skimmi01_drive_command",
+            "sensor.skimmi01_front_paddle_command",
+            "sensor.skimmi01_connection_reason",
+            "sensor.skimmi01_advertisement_rssi",
+        }
+    )
+    assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == "unknown"
+    assert hass.states.get("sensor.skimmi01_drive_command").state == "stopped"
+    assert hass.states.get("sensor.skimmi01_front_paddle_command").state == "stopped"
+    assert hass.states.get("vacuum.skimmi01").state == "unknown"
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def test_polling_version_survives_snapshot_disconnect(
     hass: HomeAssistant,
 ) -> None:
@@ -1490,6 +2065,35 @@ async def test_reload_preserves_entities_and_replaces_coordinator(
     await hass.async_block_till_done()
 
 
+async def test_unload_removes_entities_and_stops_coordinator(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    shutdown = AsyncMock()
+    with (
+        patch.object(
+            DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+        ),
+        patch.object(DolphinSkimmiCoordinator, "async_shutdown", shutdown),
+    ):
+        await setup_entry(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.NOT_LOADED
+    shutdown.assert_awaited_once()
+    assert hass.states.get("binary_sensor.skimmi01_connection_status").state == (
+        "unavailable"
+    )
+    assert hass.states.get("button.skimmi01_temporary_disconnect").state == (
+        "unavailable"
+    )
+    assert all(
+        hass.states.get(entity_id).state == "unavailable"
+        for entity_id in SENSOR_ENTITY_IDS
+    )
+
+
 async def wait_for_writes(client: FakeClient, count: int) -> None:
     """Yield until an asynchronous entity action has written enough frames."""
     for _ in range(100):
@@ -1499,11 +2103,220 @@ async def wait_for_writes(client: FakeClient, count: int) -> None:
     raise AssertionError(f"expected {count} writes, got {len(client.writes)}")
 
 
+async def test_vacuum_start_always_starts_eco_without_config_writes(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    client.writes.clear()
+
+    status = bytes([0x50, 7, 0, 1, 0, 80, 0, 45, 0, 0, 0, 0, 0, 0, 0x11, 0])
+    coordinator.telemetry.handle_protocol_notification(
+        None, response_frame("0701", status)
+    )
+    await hass.async_block_till_done()
+    client.writes.clear()
+
+    action = asyncio.create_task(
+        hass.services.async_call(
+            "vacuum",
+            "start",
+            {"entity_id": "vacuum.skimmi01"},
+            blocking=True,
+        )
+    )
+    await wait_for_writes(client, 1)
+    coordinator._handle_protocol_notification(
+        None, response_frame("0003", bytes.fromhex("50000000"))
+    )
+    await wait_for_writes(client, 2)
+    assert [parse_write(frame)[0] for frame in client.writes] == ["0003", "0701"]
+    assert parse_write(client.writes[0]) == ("0003", "0011007800000000")
+    coordinator._handle_protocol_notification(None, status_response(main_state=2))
+    await action
+
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
 def parse_write(frame: bytes) -> tuple[str, str]:
     """Return opcode and body hex from one request frame."""
     opcode = frame[8:10].hex()
     body_length = int.from_bytes(frame[10:12], "little")
     return opcode, frame[12 : 12 + body_length].hex()
+
+
+async def test_manual_actions_publish_commands_and_vacuum_stop_exits_manual(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    coordinator.telemetry.handle_protocol_notification(None, status_response())
+    client.writes.clear()
+
+    manual = asyncio.create_task(
+        hass.services.async_call(
+            DOMAIN,
+            "manual_control",
+            {
+                "entity_id": "vacuum.skimmi01",
+                "channel": "drive",
+                "direction": "forward",
+                "latch": True,
+            },
+            blocking=True,
+        )
+    )
+    await wait_for_writes(client, 1)
+    assert parse_write(client.writes[0]) == ("0901", "9c9c0000")
+    coordinator._handle_protocol_notification(
+        None, response_frame("0901", bytes.fromhex("50000000"))
+    )
+    await manual
+    await hass.async_block_till_done()
+    assert [parse_write(frame) for frame in client.writes] == [("0901", "9c9c0000")]
+    assert hass.states.get("sensor.skimmi01_drive_command").state == "forward"
+    assert (
+        hass.states.get("sensor.skimmi01_drive_command").attributes["latched_direction"]
+        == "forward"
+    )
+    assert hass.states.get("vacuum.skimmi01").state == "idle"
+
+    client.writes.clear()
+    stop = asyncio.create_task(
+        hass.services.async_call(
+            "vacuum",
+            "stop",
+            {"entity_id": "vacuum.skimmi01"},
+            blocking=True,
+        )
+    )
+    await wait_for_writes(client, 1)
+    assert parse_write(client.writes[0]) == ("0a01", "")
+    coordinator._handle_protocol_notification(
+        None, response_frame("0a01", bytes.fromhex("50000000"))
+    )
+    await wait_for_writes(client, 2)
+    assert parse_write(client.writes[1]) == ("0701", "")
+    coordinator._handle_protocol_notification(None, status_response())
+    await stop
+    assert not coordinator.manual.snapshot.active
+
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_pickup_service_enters_pickup_and_sends_one_movement_frame(
+    hass: HomeAssistant,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "custom_components.dolphin_skimmi.control.PICKUP_MODE_SETTLE_SECONDS",
+        0,
+    )
+    entry = make_entry(mode=CONNECTION_MODE_ON_DEMAND)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    coordinator.telemetry.handle_protocol_notification(None, status_response())
+    client.writes.clear()
+
+    pickup = asyncio.create_task(
+        hass.services.async_call(
+            DOMAIN,
+            "pickup_control",
+            {"entity_id": "vacuum.skimmi01", "action": "come_over"},
+            blocking=True,
+        )
+    )
+    await wait_for_writes(client, 1)
+    assert parse_write(client.writes[0]) == ("0901", "00000000")
+    coordinator._handle_protocol_notification(
+        None, response_frame("0901", bytes.fromhex("50000000"))
+    )
+    await wait_for_writes(client, 2)
+    assert parse_write(client.writes[1]) == ("0c01", "")
+    coordinator._handle_protocol_notification(
+        None, response_frame("0c01", bytes.fromhex("50000000"))
+    )
+    await wait_for_writes(client, 3)
+    assert parse_write(client.writes[2]) == ("0901", "a6a60000")
+    coordinator._handle_protocol_notification(
+        None, response_frame("0901", bytes.fromhex("50000000"))
+    )
+    await pickup
+
+    pickup_status = bytes([0x50, 2, 0, 1, 0, 70, 0, 45, 0, 0, 0, 0, 0, 5, 0x11, 0])
+    coordinator.telemetry.handle_protocol_notification(
+        None, response_frame("0701", pickup_status)
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("vacuum.skimmi01").state == "idle"
+    assert hass.states.get("sensor.skimmi01_operating_mode").state == "pickup"
+    assert hass.states.get("sensor.skimmi01_cleaning_program").state == "eco"
+    assert hass.states.get("sensor.skimmi01_cycle_completion_time").state == "unavailable"
+
+    assert hass.services.has_service(DOMAIN, "pickup_control")
+    assert coordinator.control.pickup_action == "come_over"
+    assert coordinator._connection_is_held
+    assert coordinator.temporary_disconnect_available
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_confirmed_manual_mode_skips_entry_command(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    manual_status = bytes([0x50, 7, 0, 1, 0, 80, 0, 45, 0, 0, 0, 0, 0, 8, 0x11, 0])
+    coordinator.telemetry.handle_protocol_notification(
+        None, response_frame("0701", manual_status)
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("vacuum.skimmi01").state == "idle"
+    assert hass.states.get("sensor.skimmi01_operating_mode").state == "manual"
+    client.writes.clear()
+
+    action = asyncio.create_task(
+        coordinator.async_manual_control_raw(
+            right_speed=1,
+            left_speed=2,
+            front_speed=3,
+            timeout=5,
+        )
+    )
+    await wait_for_writes(client, 1)
+    assert parse_write(client.writes[0]) == ("0901", "01020300")
+    coordinator._handle_protocol_notification(
+        None, response_frame("0901", bytes.fromhex("50000000"))
+    )
+    await action
+    coordinator.manual.clear()
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_vacuum_start_exits_manual_mode_before_starting_cycle(
@@ -1588,6 +2401,225 @@ async def test_concurrent_manual_actions_send_direct_motor_frames(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_status_request_pipelines_all_configuration_reads(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    coordinator.telemetry._on_status_request = (
+        coordinator._schedule_configuration_refresh
+    )
+    await coordinator.telemetry.session_started()
+
+    for _ in range(100):
+        config_writes = [
+            frame for frame in client.writes if parse_write(frame)[0] == "0202"
+        ]
+        if len(config_writes) >= 3:
+            break
+        await asyncio.sleep(0)
+    assert len(config_writes) == 3
+    assert {parse_write(frame)[1] for frame in config_writes} == {
+        "15010400",
+        "15020400",
+        "13020400",
+    }
+
+    for group, parameter, seconds in (
+        (0x15, 0x01, 3600),
+        (0x15, 0x02, 601),
+        (0x13, 0x02, 7200),
+    ):
+        body = bytes((0x50, group, parameter, 2))
+        body += seconds.to_bytes(2, "little") + b"\x00\x00"
+        coordinator._handle_protocol_notification(None, response_frame("0202", body))
+    await hass.async_block_till_done()
+
+    assert coordinator.configuration_value("eco_cleaning_duration") == 60
+    assert coordinator.configuration_value("eco_daytime_delay") == 601 / 60
+    assert coordinator.configuration_value("eco_nighttime_delay") == 120
+    assert (
+        hass.states.get("number.skimmi01_daytime_delay").attributes[
+            "device_value_seconds"
+        ]
+        == 601
+    )
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_mode_start_button_delegates_its_mode(hass: HomeAssistant) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+
+    with patch.object(
+        coordinator, "async_start_program", new=AsyncMock()
+    ) as start_program:
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": "button.skimmi01_start_edge_only"},
+            blocking=True,
+        )
+
+    start_program.assert_awaited_once_with("edge")
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_stop_button_delegates_to_coordinator(hass: HomeAssistant) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+
+    with patch.object(
+        coordinator, "async_stop_cleaning", new=AsyncMock()
+    ) as stop_cleaning:
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": STOP_BUTTON_ENTITY_ID},
+            blocking=True,
+        )
+
+    stop_cleaning.assert_awaited_once_with()
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "minutes", "write_body", "read_body", "readback", "state"),
+    [
+        (
+            "number.skimmi01_clean_duration",
+            90,
+            "1501021815",
+            "15010400",
+            "5015010218150000",
+            "90.0",
+        ),
+        (
+            "number.skimmi01_daytime_delay",
+            20,
+            "150202b004",
+            "15020400",
+            "50150202b0040000",
+            "20.0",
+        ),
+        (
+            "number.skimmi01_nighttime_delay",
+            120,
+            "130202201c",
+            "13020400",
+            "50130202201c0000",
+            "120.0",
+        ),
+    ],
+)
+async def test_number_write_is_verified_by_readback(
+    hass: HomeAssistant,
+    entity_id: str,
+    minutes: int,
+    write_body: str,
+    read_body: str,
+    readback: str,
+    state: str,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ON_DEMAND)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    coordinator.telemetry.handle_protocol_notification(None, status_response())
+    await complete_followup_snapshot(coordinator)
+    client.writes.clear()
+
+    action = asyncio.create_task(
+        hass.services.async_call(
+            "number",
+            "set_value",
+            {
+                "entity_id": entity_id,
+                "value": minutes,
+            },
+            blocking=True,
+        )
+    )
+    await wait_for_writes(client, 1)
+    assert coordinator.connection_reason == "config"
+    assert hass.states.get("sensor.skimmi01_connection_reason").state == "config"
+    assert parse_write(client.writes[0]) == ("0102", write_body)
+    coordinator._handle_protocol_notification(
+        None, response_frame("0102", bytes.fromhex("50000000"))
+    )
+    await wait_for_writes(client, 2)
+    assert parse_write(client.writes[1]) == ("0202", read_body)
+    assert coordinator.connection_reason == "config"
+    coordinator._handle_protocol_notification(
+        None, response_frame("0202", bytes.fromhex(readback))
+    )
+    await action
+
+    assert coordinator.connection_reason == "none"
+    assert hass.states.get(entity_id).state == state
+    assert [parse_write(frame)[0] for frame in client.writes] == ["0102", "0202"]
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_failed_number_write_does_not_send_motor_commands(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    coordinator.telemetry.handle_protocol_notification(None, status_response())
+    client.writes.clear()
+
+    action = asyncio.create_task(
+        hass.services.async_call(
+            "number",
+            "set_value",
+            {
+                "entity_id": "number.skimmi01_clean_duration",
+                "value": 45,
+            },
+            blocking=True,
+        )
+    )
+    await wait_for_writes(client, 1)
+    coordinator._handle_protocol_notification(
+        None, response_frame("0102", bytes.fromhex("86000000"))
+    )
+    with pytest.raises(HomeAssistantError):
+        await action
+
+    assert [parse_write(frame)[0] for frame in client.writes] == ["0102"]
+    assert hass.states.get("number.skimmi01_clean_duration").state == "unavailable"
+    assert hass.states.get("number.skimmi01_daytime_delay").state == "unknown"
+    assert hass.states.get("number.skimmi01_nighttime_delay").state == "unknown"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_same_opcode_ack_waiters_follow_serialized_write_order(
     hass: HomeAssistant,
 ) -> None:
@@ -1648,6 +2680,77 @@ async def test_control_ack_timeout_resets_ambiguous_session(
     assert coordinator._client is None
     assert client.disconnect_calls == 1
     assert not coordinator.control._responses._order
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_manual_action_rejects_irrelevant_stop_fields(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    coordinator._client = FakeClient()
+    await coordinator.telemetry.session_started()
+    coordinator.telemetry.handle_protocol_notification(None, status_response())
+
+    with pytest.raises(ServiceValidationError, match="do not accept"):
+        await hass.services.async_call(
+            DOMAIN,
+            "manual_control",
+            {
+                "entity_id": "vacuum.skimmi01",
+                "channel": "drive",
+                "direction": "stop",
+                "timeout": 5,
+            },
+            blocking=True,
+        )
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_reconnect_that_still_reports_manual_exits_and_clears(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    old_client = FakeClient()
+    coordinator._client = old_client
+    coordinator.manual._drive_latch = "forward"
+
+    coordinator._async_connection_lost()
+    await hass.async_block_till_done()
+    assert coordinator._reconnect_manual_cleanup
+    assert not coordinator.manual.snapshot.active
+
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    client.writes.clear()
+    manual_status = bytes([0x50, 7, 0, 1, 0, 80, 0, 45, 0, 0, 0, 0, 0, 8, 0x11, 0])
+    coordinator.telemetry.handle_protocol_notification(
+        None, response_frame("0701", manual_status)
+    )
+
+    await wait_for_writes(client, 1)
+    assert parse_write(client.writes[0]) == ("0a01", "")
+    coordinator._handle_protocol_notification(
+        None, response_frame("0a01", bytes.fromhex("50000000"))
+    )
+    await wait_for_writes(client, 2)
+    assert parse_write(client.writes[1]) == ("0701", "")
+    coordinator._handle_protocol_notification(None, status_response())
+    await hass.async_block_till_done()
+
+    assert not coordinator.manual.snapshot.active
+    assert not coordinator._reconnect_manual_cleanup
+    assert hass.states.get("vacuum.skimmi01").state == "idle"
     await hass.config_entries.async_unload(entry.entry_id)
 
 

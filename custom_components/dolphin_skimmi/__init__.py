@@ -59,7 +59,10 @@ async def async_setup_entry(
         entry,
         [
             Platform.BINARY_SENSOR,
+            Platform.BUTTON,
+            Platform.NUMBER,
             Platform.SENSOR,
+            Platform.VACUUM,
         ],
     )
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -101,6 +104,9 @@ async def async_unload_entry(
         entry,
         [
             Platform.BINARY_SENSOR,
+            Platform.BUTTON,
+            Platform.NUMBER,
             Platform.SENSOR,
+            Platform.VACUUM,
         ],
     )

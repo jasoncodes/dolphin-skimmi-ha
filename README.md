@@ -1,7 +1,8 @@
 # Dolphin Skimmi 200/300 for Home Assistant
 
-Monitor your Maytronics Dolphin Skimmi from Home Assistant over Bluetooth.
-The robot connects locally without a Maytronics account.
+Control your Maytronics Dolphin Skimmi from Home Assistant over Bluetooth.
+Start a cleaning cycle, check the battery, or steer the skimmer back to the
+edge of the pool. The robot connects locally without a Maytronics account.
 
 The integration has been tested on the Skimmi 300. It should also work with
 the Skimmi 200, though that model hasn’t been tested yet.
@@ -28,13 +29,29 @@ Copy the [dolphin_skimmi folder](custom_components/dolphin_skimmi) into
 2. In Home Assistant, open **Settings → Devices & services → Add integration**.
 3. Search for **Dolphin Skimmi** and select your robot.
 
-Open the device page to see the battery level, cleaning status, and connection status.
+Open the device page to see the battery level, cleaning status, and controls.
+
+## Everyday controls
+
+| What you want to do | Control |
+| --- | --- |
+| Start a normal clean | Press **Start** on the vacuum entity to run Eco with the robot’s current settings. |
+| Choose a program | Press **Start: Eco**, **Start: Edge Free**, **Start: Edge Only**, or **Start: Leaves Capture**. Each starts immediately. |
+| Change the Eco schedule | Set the cleaning duration, daytime delay, and nighttime delay in minutes. Changes are written to the robot immediately. |
+| Bring the skimmer closer | Use **Pickup: Spin** to aim it, then **Pickup: Come over**. Use **Pickup: Cancel** to stop pickup. |
+| Stop the robot | Press **Stop** to end cleaning, manual driving, or pickup. |
+
+Only Eco provides an estimated finish time. Stop the other programs manually.
 
 ## Bluetooth and the Maytronics app
 
 **Adaptive** is the default. Home Assistant checks the robot every minute
 while idle and stays connected during cleaning and charging. A disconnected
-status between checks is normal.
+status between checks is normal. Use **Update quick** for a fresh reading.
+
+To use the Maytronics app while Home Assistant is holding the connection,
+press **Temporary disconnect** and open the app within 30 seconds. If you
+often use the app, choose **On demand** in the integration’s settings.
 
 ## Troubleshooting
 

@@ -47,6 +47,44 @@
         "name": "Connection status"
       }
     },
+    "button": {
+      "stay_connected_override": {
+        "name": "Temporary connect"
+      },
+      "temporary_disconnect": {
+        "name": "Temporary disconnect"
+      },
+      "quick_update": {
+        "name": "Update quick"
+      },
+      "full_update": {
+        "name": "Update full"
+      },
+      "pickup_stop": {
+        "name": "Pickup: Cancel"
+      },
+      "pickup_come_over": {
+        "name": "Pickup: Come over"
+      },
+      "pickup_spin": {
+        "name": "Pickup: Spin"
+      },
+      "start_eco": {
+        "name": "Start: Eco"
+      },
+      "start_edge_free": {
+        "name": "Start: Edge Free"
+      },
+      "start_edge": {
+        "name": "Start: Edge Only"
+      },
+      "start_leaves": {
+        "name": "Start: Leaves Capture"
+      },
+      "stop": {
+        "name": "Stop"
+      }
+    },
     "sensor": {
       "connection_reason": {"name": "Connection reason"},
       "battery_voltage": {"name": "Battery voltage"},
@@ -72,6 +110,11 @@
       "advertisement_rssi": {"name": "Advertisement RSSI"},
       "drive_command": {"name": "Drive command"},
       "front_paddle_command": {"name": "Front paddle command"}
+    },
+    "number": {
+      "eco_cleaning_duration": {"name": "Clean duration"},
+      "eco_daytime_delay": {"name": "Daytime delay"},
+      "eco_nighttime_delay": {"name": "Nighttime delay"}
     }
   }
 }

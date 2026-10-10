@@ -12,6 +12,31 @@ the last automatic program while the robot is under manual or pickup control.
 
 Only Eco provides an estimated completion time.
 
+## Manual control and pickup
+
+Manual drive and front-paddle actions support bounded momentary commands.
+Cleaning and mode-change commands require a matching success ACK within ten
+seconds. Manual motor changes are sent immediately, and bounded-command
+deadlines start after the write. Current motor intent repeats every second.
+Successful motor ACKs form a shared heartbeat, with recovery after five seconds
+of ACK silence.
+
+The integration sends the captured manual-exit command when Stop is pressed,
+after a 20-second manual idle grace (or once a longer bounded command expires),
+and during manual reconnect cleanup.
+It does not drop an active manual BLE session just because debug battery-log
+telemetry went stale. Battery and status polling continue.
+
+The vacuum also exposes `pickup_control` with `spin`, `come_over`, and `stop`
+actions, plus native Spin, Come over, and Cancel pickup buttons. Movement sends
+a forward latch for Come over or a left-turn latch for Spin, with pickup mode
+enabled. Steering temporarily overrides the latch. Release restores it. Motor intent repeats every second using the shared manual
+ACK heartbeat. An idle status clears the latch, so wall detection cannot
+restart motion. Cancel pickup clears
+motion, sends all-off, and exits manual/pickup mode. Left and right turns also
+support ordinary manual latching.
+Effective-command sensors expose observed control state.
+
 ## Connection modes
 
 For implementation details, see [Connection ownership](CONNECTION_MANAGEMENT.md).
@@ -28,6 +53,15 @@ The Configure dialog offers four policies. **Adaptive** is the default.
 - **Stay connected** keeps the connection and continuous telemetry.
 
 Manual control holds the connection until motion is stopped in every mode.
+Temporary disconnect releases an intentionally held BLE session for 30 seconds.
+It is unavailable during ordinary short snapshots or while disconnected.
+**Update quick** requests a snapshot in every mode.
+**Update full** requests the richer battery telemetry in every mode.
+Temporary connect holds a short-mode connection for ten minutes, then resumes
+the normal connection policy. It is unavailable in Stay connected mode and
+requests a short-mode connection when one is not already active. The assertion
+is cleared if the connection drops or Temporary disconnect is pressed.
+
 Connection status reports the current BLE transport state. Connection reason
 reports the highest-priority connection assertion, including `stay_connected`,
 `manual` (including pickup), `temporary`, `full_update`, `quick_update`, `cleaning`,
