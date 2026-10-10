@@ -14,6 +14,10 @@ Only Eco provides an estimated completion time.
 
 ## Manual control and pickup
 
+The [dashboard example](universal-remote-card.yaml) repeats held commands and
+uses a five-second timeout for momentary actions if the release is missed.
+Latched commands persist until stopped or replaced.
+
 Manual drive and front-paddle actions support bounded momentary commands.
 Cleaning and mode-change commands require a matching success ACK within ten
 seconds. Manual motor changes are sent immediately, and bounded-command

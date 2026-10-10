@@ -43,6 +43,14 @@ Open the device page to see the battery level, cleaning status, and controls.
 
 Only Eco provides an estimated finish time. Stop the other programs manually.
 
+### Optional dashboard remote
+
+Install **Universal Remote Card** from HACS. Add a manual card to your dashboard,
+paste the [example YAML](universal-remote-card.yaml), and replace the example
+entity IDs with yours. The remote controls steering, the front paddle, and
+pickup. Latched controls keep moving after you release them, so use the
+corresponding stop button when finished.
+
 ## Bluetooth and the Maytronics app
 
 **Adaptive** is the default. Home Assistant checks the robot every minute

@@ -1,0 +1,294 @@
+# Replace "example" with your Skimmi's entity ID prefix
+type: custom:universal-remote-card
+title: Skimmi manual control
+styles: |-
+  #row-1 remote-button,
+  #row-3 remote-button,
+  #row-4 remote-button {
+    width: 120px;
+    min-width: 0;
+    max-width: 120px;
+    flex: 0 1 120px;
+    box-sizing: border-box;
+  }
+rows:
+  - - drive_forward_latch
+    - drive_stop
+    - drive_backward_latch
+  - - example_drive_pad
+  - - front_forward_latch
+    - front_reverse_hold
+    - front_stop
+  # Pick up
+  - - pickup_spin
+    - pickup_come_over
+    - pickup_stop
+custom_actions:
+  - type: button
+    name: drive_forward_latch
+    entity_id: sensor.example_drive_command
+    icon: mdi:arrow-up-bold
+    label: Forward
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: drive
+        direction: forward
+        latch: true
+    styles: |-
+      :host {
+        --icon-color: {% if value == 'forward' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+      }
+  - type: button
+    name: drive_backward_latch
+    entity_id: sensor.example_drive_command
+    icon: mdi:arrow-down-bold
+    label: Backward
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: drive
+        direction: backward
+        latch: true
+    styles: |-
+      :host {
+        --icon-color: {% if value == 'backward' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+      }
+  - type: button
+    name: drive_stop
+    entity_id: sensor.example_drive_command
+    icon: mdi:stop-circle-outline
+    label: Drive stop
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: drive
+        direction: stop
+  - type: circlepad
+    name: example_drive_pad
+    entity_id: sensor.example_drive_command
+    up:
+      icon: mdi:chevron-up
+      styles: |-
+        :host {
+          --icon-color: {% if value == 'forward' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+        }
+      momentary_start_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: forward
+          timeout: 5
+      momentary_repeat_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: forward
+          timeout: 5
+        hold_time: 1000
+        repeat_delay: 1000
+      momentary_end_action: &drive_release
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: release
+    down:
+      icon: mdi:chevron-down
+      styles: |-
+        :host {
+          --icon-color: {% if value == 'backward' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+        }
+      momentary_start_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: backward
+          timeout: 5
+      momentary_repeat_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: backward
+          timeout: 5
+        hold_time: 1000
+        repeat_delay: 1000
+      momentary_end_action: *drive_release
+    left:
+      icon: mdi:chevron-left
+      styles: |-
+        :host {
+          --icon-color: {% if value == 'steer_left' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+        }
+      momentary_start_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: steer_left
+          timeout: 5
+      momentary_repeat_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: steer_left
+          timeout: 5
+        hold_time: 1000
+        repeat_delay: 1000
+      momentary_end_action: *drive_release
+    right:
+      icon: mdi:chevron-right
+      styles: |-
+        :host {
+          --icon-color: {% if value == 'steer_right' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+        }
+      momentary_start_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: steer_right
+          timeout: 5
+      momentary_repeat_action:
+        action: perform-action
+        perform_action: dolphin_skimmi.manual_control
+        target:
+          entity_id: vacuum.example
+        data:
+          channel: drive
+          direction: steer_right
+          timeout: 5
+        hold_time: 1000
+        repeat_delay: 1000
+      momentary_end_action: *drive_release
+  - type: button
+    name: front_forward_latch
+    entity_id: sensor.example_front_paddle_command
+    icon: mdi:rotate-left
+    label: Front forward
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: front
+        direction: forward
+        latch: true
+    styles: |-
+      :host {
+        --icon-color: {% if value == 'forward' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+      }
+  - type: button
+    name: front_reverse_hold
+    entity_id: sensor.example_front_paddle_command
+    icon: mdi:rotate-right
+    label: Hold reverse
+    momentary_start_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: front
+        direction: reverse
+        timeout: 5
+    momentary_repeat_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: front
+        direction: reverse
+        timeout: 5
+      hold_time: 1000
+      repeat_delay: 1000
+    momentary_end_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: front
+        direction: release
+    styles: |-
+      :host {
+        --icon-color: {% if value == 'reverse' %}var(--state-icon-active-color){% else %}var(--state-icon-color){% endif %};
+      }
+  - type: button
+    name: front_stop
+    entity_id: sensor.example_front_paddle_command
+    icon: mdi:stop-circle-outline
+    label: Front stop
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.manual_control
+      target:
+        entity_id: vacuum.example
+      data:
+        channel: front
+        direction: stop
+  - type: button
+    name: pickup_spin
+    icon: mdi:rotate-right
+    label: Spin
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.pickup_control
+      target:
+        entity_id: vacuum.example
+      data:
+        action: spin
+  - type: button
+    name: pickup_come_over
+    icon: mdi:home-import-outline
+    label: Come over
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.pickup_control
+      target:
+        entity_id: vacuum.example
+      data:
+        action: come_over
+  - type: button
+    name: pickup_stop
+    icon: mdi:stop-circle-outline
+    label: Cancel pickup
+    tap_action:
+      action: perform-action
+      perform_action: dolphin_skimmi.pickup_control
+      target:
+        entity_id: vacuum.example
+      data:
+        action: stop
