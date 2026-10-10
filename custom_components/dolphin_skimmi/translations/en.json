@@ -1,0 +1,77 @@
+{
+  "config": {
+    "step": {
+      "bluetooth_confirm": {
+        "title": "Dolphin Skimmi",
+        "description": "Set up {name} through the Home Assistant Bluetooth adapter or ESPHome Bluetooth proxy."
+      },
+      "user": {
+        "title": "Dolphin Skimmi",
+        "description": "Select a discovered Skimmi.",
+        "data": {
+          "address": "Bluetooth device"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This Dolphin Skimmi is already configured.",
+      "no_devices_found": "No Skimmi was discovered. Put it into pairing mode and try again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Connection mode",
+        "description": "Choose when the integration should own the Bluetooth connection. Polling and Adaptive can periodically wait for one full update; set that interval to 0 to disable full updates.",
+        "data": {
+          "connection_mode": "Mode",
+          "poll_interval_minutes": "Polling interval (minutes)",
+          "full_update_interval_minutes": "Full update interval (minutes)"
+        }
+      }
+    }
+  },
+  "selector": {
+    "connection_mode": {
+      "options": {
+        "on_demand": "On demand",
+        "polling": "Polling",
+        "adaptive": "Adaptive",
+        "stay_connected": "Stay connected"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connection_status": {
+        "name": "Connection status"
+      }
+    },
+    "sensor": {
+      "connection_reason": {"name": "Connection reason"},
+      "battery_voltage": {"name": "Battery voltage"},
+      "consumption_current": {"name": "Consumption current"},
+      "battery_temperature": {"name": "Battery temperature"},
+      "battery_soc": {"name": "Battery SoC"},
+      "pv_voltage": {"name": "PV voltage"},
+      "charge_current": {"name": "Charge current"},
+      "charge_current_diagnostic": {"name": "Charge current diagnostic"},
+      "device_uptime": {"name": "Device uptime"},
+      "operating_state": {"name": "Operating state"},
+      "operating_mode": {"name": "Operating mode"},
+      "charge_source": {"name": "Charge source"},
+      "cycle_duration": {"name": "Cycle duration"},
+      "cycle_completion_time": {"name": "Cycle completion time"},
+      "last_quick_update": {"name": "Last quick update"},
+      "last_full_update": {"name": "Last full update"},
+      "cleaning_program": {"name": "Cleaning program"},
+      "error_code": {"name": "Error code"},
+      "pcb_operating_hours": {"name": "PCB operating hours"},
+      "cleaning_cycle_counter": {"name": "Cleaning cycle counter"},
+      "charging_counter": {"name": "Charging counter"},
+      "advertisement_rssi": {"name": "Advertisement RSSI"},
+      "drive_command": {"name": "Drive command"},
+      "front_paddle_command": {"name": "Front paddle command"}
+    }
+  }
+}

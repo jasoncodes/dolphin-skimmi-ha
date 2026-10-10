@@ -4,24 +4,36 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from bleak import BleakError
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dolphin_skimmi.connection_manager import ConnectionReason
 from custom_components.dolphin_skimmi.const import (
     ADAPTIVE_PROBE_TIMEOUT_SECONDS,
+    CONF_ADDRESS,
+    CONF_CONNECTION_MODE,
+    CONF_FULL_UPDATE_INTERVAL_MINUTES,
+    CONF_POLL_INTERVAL_MINUTES,
     CONNECTION_MODE_ADAPTIVE,
     CONNECTION_MODE_ON_DEMAND,
     CONNECTION_MODE_POLLING,
     CONNECTION_MODE_STAY_CONNECTED,
+    DOMAIN,
     LOG_NOTIFY_CHAR,
     PROTOCOL_NOTIFY_CHAR,
 )
 from custom_components.dolphin_skimmi.coordinator import (
+    ControlAckTimeout,
+    ControlCommandRejected,
     DolphinSkimmiCoordinator,
 )
 from custom_components.dolphin_skimmi.protocol import (
     build_frame,
+    build_manual_body,
     crc_trailer,
     encode_debug_record,
 )
@@ -29,6 +41,32 @@ from custom_components.dolphin_skimmi.telemetry import SensorKey
 
 ADDRESS = "02:11:22:33:44:77"
 TITLE = "SKIMMI01"
+SENSOR_ENTITY_IDS = (
+    "sensor.skimmi01_connection_reason",
+    "sensor.skimmi01_battery_voltage",
+    "sensor.skimmi01_consumption_current",
+    "sensor.skimmi01_battery_temperature",
+    "sensor.skimmi01_battery_soc",
+    "sensor.skimmi01_pv_voltage",
+    "sensor.skimmi01_charge_current",
+    "sensor.skimmi01_charge_current_diagnostic",
+    "sensor.skimmi01_device_uptime",
+    "sensor.skimmi01_operating_state",
+    "sensor.skimmi01_operating_mode",
+    "sensor.skimmi01_charge_source",
+    "sensor.skimmi01_cycle_duration",
+    "sensor.skimmi01_cycle_completion_time",
+    "sensor.skimmi01_last_quick_update",
+    "sensor.skimmi01_last_full_update",
+    "sensor.skimmi01_cleaning_program",
+    "sensor.skimmi01_error_code",
+    "sensor.skimmi01_advertisement_rssi",
+    "sensor.skimmi01_drive_command",
+    "sensor.skimmi01_front_paddle_command",
+    "sensor.skimmi01_pcb_operating_hours",
+    "sensor.skimmi01_cleaning_cycle_counter",
+    "sensor.skimmi01_charging_counter",
+)
 class FakeClient:
     """Minimal connected client used by the coordinator presentation tests."""
 
@@ -121,6 +159,26 @@ async def complete_followup_snapshot(coordinator) -> None:
             )
 
 
+def make_entry(
+    *,
+    mode: str = CONNECTION_MODE_STAY_CONNECTED,
+    poll_interval: int = 1,
+    full_update_interval: int = 30,
+) -> MockConfigEntry:
+    """Create one stable Skimmi config entry."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title=TITLE,
+        data={CONF_ADDRESS: ADDRESS},
+        unique_id=TITLE,
+        options={
+            CONF_CONNECTION_MODE: mode,
+            CONF_POLL_INTERVAL_MINUTES: poll_interval,
+            CONF_FULL_UPDATE_INTERVAL_MINUTES: full_update_interval,
+        },
+    )
+
+
 def make_coordinator(
     hass: HomeAssistant,
     *,
@@ -141,6 +199,256 @@ def make_coordinator(
             poll_interval_minutes=poll_interval,
             full_update_interval_minutes=full_update_interval,
         )
+
+
+async def setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Set up an entry without starting a real Bluetooth listener."""
+    # The coordinator's listener is patched below. Mark transport dependencies
+    # loaded so these lifecycle tests exercise this integration rather than a
+    # host Bluetooth adapter.
+    hass.config.components.update({"bluetooth", "bluetooth_adapters"})
+    entry.add_to_hass(hass)
+    with patch(
+        "homeassistant.components.bluetooth.update_coordinator.async_address_present",
+        return_value=False,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    # Most lifecycle tests drive status notifications directly and do not
+    # model config read responses. Dedicated configuration tests re-enable it.
+    entry.runtime_data.telemetry._on_status_request = None
+
+
+async def test_setup_creates_all_entities_with_stable_metadata(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+
+    assert hass.states.get("binary_sensor.skimmi01_connection_status").state == "off"
+    assert hass.states.get("sensor.skimmi01_connection_reason").state == (
+        "stay_connected"
+    )
+    for entity_id in SENSOR_ENTITY_IDS:
+        if entity_id in {
+            "sensor.skimmi01_drive_command",
+            "sensor.skimmi01_front_paddle_command",
+            "sensor.skimmi01_connection_reason",
+        }:
+            continue
+        assert hass.states.get(entity_id).state == "unavailable"
+    assert hass.states.get("sensor.skimmi01_drive_command").state == "stopped"
+    assert hass.states.get("sensor.skimmi01_front_paddle_command").state == "stopped"
+
+    registry = er.async_get(hass)
+    entities = [registry.async_get(entity_id) for entity_id in SENSOR_ENTITY_IDS]
+    assert all(entity is not None for entity in entities)
+    assert len({entity.unique_id for entity in entities if entity is not None}) == 24
+    assert registry.async_get("sensor.skimmi01_battery_voltage").unique_id == (
+        f"{entry.entry_id}_battery_voltage"
+    )
+    uptime = registry.async_get("sensor.skimmi01_device_uptime")
+    assert uptime is not None
+    assert uptime.entity_category is EntityCategory.DIAGNOSTIC
+    uptime_state = hass.states.get("sensor.skimmi01_device_uptime")
+    assert uptime_state.attributes["device_class"] == "duration"
+    assert uptime_state.attributes["unit_of_measurement"] == "s"
+    completion = registry.async_get("sensor.skimmi01_cycle_completion_time")
+    assert completion is not None
+    assert (
+        hass.states.get("sensor.skimmi01_cycle_completion_time").attributes[
+            "device_class"
+        ]
+        == "timestamp"
+    )
+    assert (
+        "state_class"
+        not in hass.states.get("sensor.skimmi01_cycle_completion_time").attributes
+    )
+    last_full_update = registry.async_get("sensor.skimmi01_last_full_update")
+    assert last_full_update is not None
+    assert last_full_update.entity_category is EntityCategory.DIAGNOSTIC
+    for entity_id in (
+        "sensor.skimmi01_device_uptime",
+        "sensor.skimmi01_error_code",
+        "sensor.skimmi01_pcb_operating_hours",
+        "sensor.skimmi01_cleaning_cycle_counter",
+        "sensor.skimmi01_charging_counter",
+        "sensor.skimmi01_charge_current_diagnostic",
+    ):
+        entity = registry.async_get(entity_id)
+        assert entity is not None
+        assert entity.entity_category is EntityCategory.DIAGNOSTIC
+    for entity_id in (
+        "sensor.skimmi01_battery_voltage",
+        "sensor.skimmi01_battery_temperature",
+        "sensor.skimmi01_consumption_current",
+        "sensor.skimmi01_charge_current",
+        "sensor.skimmi01_pv_voltage",
+        "sensor.skimmi01_battery_soc",
+        "sensor.skimmi01_operating_state",
+        "sensor.skimmi01_operating_mode",
+        "sensor.skimmi01_charge_source",
+        "sensor.skimmi01_cleaning_program",
+        "sensor.skimmi01_cycle_duration",
+        "sensor.skimmi01_cycle_completion_time",
+    ):
+        entity = registry.async_get(entity_id)
+        assert entity is not None
+        assert entity.entity_category is None
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+@pytest.mark.parametrize("connected,recover", [(False, False), (True, False), (True, True)])
+async def test_advertisement_rssi_expires_after_one_minute(
+    hass: HomeAssistant,
+    connected: bool,
+    recover: bool,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ON_DEMAND)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+
+    coordinator = entry.runtime_data
+    coordinator._client = SimpleNamespace(is_connected=True) if connected else None
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == (
+        "unknown" if connected else "unavailable"
+    )
+    stale_callbacks: list[object] = []
+
+    def capture_stale_callback(
+        _hass: HomeAssistant,
+        delay: float,
+        action: object,
+    ) -> Mock:
+        assert delay == pytest.approx(60.0, abs=0.01)
+        stale_callbacks.append(action)
+        return Mock()
+
+    with patch(
+        "custom_components.dolphin_skimmi.coordinator.async_call_later",
+        side_effect=capture_stale_callback,
+    ):
+        coordinator._async_handle_bluetooth_event(
+            SimpleNamespace(rssi=-73, time=hass.loop.time()),
+            Mock(),
+        )
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.skimmi01_advertisement_rssi")
+    assert state.state == "-73"
+    assert state.attributes["device_class"] == "signal_strength"
+    assert state.attributes["unit_of_measurement"] == "dBm"
+    assert len(stale_callbacks) == 1
+
+    # Short polling connections must not hide a still-fresh advertisement.
+    grace_callbacks: list[object] = []
+
+    def capture_grace_callback(
+        _hass: HomeAssistant, delay: float, action: object
+    ) -> Mock:
+        assert delay == 10.0
+        grace_callbacks.append(action)
+        return Mock()
+
+    for polling_connected in (True, False, connected):
+        coordinator._client = (
+            SimpleNamespace(is_connected=True) if polling_connected else None
+        )
+        with patch(
+            "custom_components.dolphin_skimmi.sensor.async_call_later",
+            side_effect=capture_grace_callback,
+        ):
+            coordinator.async_update_listeners()
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == "-73"
+
+    if not connected:
+        grace_callbacks[-1](coordinator.telemetry._wall_clock())
+
+    stale_callback = stale_callbacks[0]
+    assert callable(stale_callback)
+    stale_callback(coordinator.telemetry._wall_clock())
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == (
+        "unknown" if connected else "unavailable"
+    )
+
+    coordinator._client = None
+    with patch(
+        "custom_components.dolphin_skimmi.sensor.async_call_later",
+        side_effect=capture_grace_callback,
+    ):
+        coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    if connected:
+        assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == "unknown"
+        # Other coordinator updates must not restart the grace period.
+        count = len(grace_callbacks)
+        coordinator.async_update_listeners()
+        assert len(grace_callbacks) == count
+        if recover:
+            with patch(
+                "custom_components.dolphin_skimmi.coordinator.async_call_later",
+                return_value=Mock(),
+            ):
+                coordinator._record_advertisement_rssi(
+                    SimpleNamespace(rssi=-70, time=hass.loop.time() + 1),
+                    source="advertisement",
+                )
+            assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == "-70"
+        grace_callbacks[-1](coordinator.telemetry._wall_clock())
+    assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == (
+        "-70" if recover else "unavailable"
+    )
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_scanner_history_sampling_is_independent_of_poll_interval(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_POLLING, poll_interval=2)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+
+    coordinator = entry.runtime_data
+    service_info = SimpleNamespace(rssi=-73, time=hass.loop.time())
+    with (
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.bluetooth.async_last_service_info",
+            return_value=service_info,
+        ),
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.async_call_later",
+            return_value=Mock(),
+        ) as call_later,
+    ):
+        coordinator._async_sample_advertisement_history()
+
+    assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == "-73"
+    delays = [call.args[1] for call in call_later.call_args_list]
+    assert 30.0 in delays
+    assert any(delay == pytest.approx(60.0, abs=0.01) for delay in delays)
+    assert len(delays) == 2
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 def battery_response() -> bytes:
@@ -521,6 +829,37 @@ async def test_start_program_reports_cleaning_during_preparation_and_command(
     await coordinator.async_shutdown()
 
 
+async def test_connection_reason_sensor_keeps_disconnected_requests_visible(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ON_DEMAND)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+
+    coordinator = entry.runtime_data
+    assert hass.states.get("sensor.skimmi01_connection_reason").state == "none"
+    with patch(
+        "custom_components.dolphin_skimmi.coordinator.bluetooth.async_last_service_info",
+        return_value=None,
+    ):
+        await coordinator.async_quick_update()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_connection_reason").state == "quick_update"
+
+    with patch(
+        "custom_components.dolphin_skimmi.coordinator.bluetooth.async_last_service_info",
+        return_value=None,
+    ):
+        await coordinator.async_full_update()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_connection_reason").state == "full_update"
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 @pytest.mark.parametrize(
     ("mode", "main_state", "error_code", "remains_connected"),
     [
@@ -620,6 +959,51 @@ async def test_periodic_poll_reconnect_keeps_last_vacuum_activity_visible(
 
     assert coordinator.last_system_status is previous_status
     await coordinator.async_shutdown()
+
+
+async def test_scheduled_currents_show_only_fresh_held_values(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_ADAPTIVE)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    coordinator._client = FakeClient()
+    coordinator._record_scheduled_state_freshness()
+    received_at = coordinator.telemetry._wall_clock()
+    for key, value in {
+        SensorKey.CONSUMPTION_CURRENT: 0.043,
+        SensorKey.CHARGE_CURRENT: 0.5,
+    }.items():
+        coordinator.telemetry._publish(
+            key,
+            value,
+            available=True,
+            source="log",
+            received_at=received_at,
+        )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_consumption_current").state == "unknown"
+    assert hass.states.get("sensor.skimmi01_charge_current").state == "unknown"
+
+    coordinator._adaptive_holding = True
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_consumption_current").state == "0.043"
+    assert hass.states.get("sensor.skimmi01_charge_current").state == "0.5"
+    assert hass.states.get("sensor.skimmi01_charge_current_diagnostic").state == "0.5"
+
+    coordinator._adaptive_holding = False
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.skimmi01_consumption_current").state == "unknown"
+    assert hass.states.get("sensor.skimmi01_charge_current").state == "unknown"
+    assert hass.states.get("sensor.skimmi01_charge_current_diagnostic").state == "0.5"
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 async def test_status_refresh_rearms_derived_stale_deadline(
@@ -1075,6 +1459,37 @@ async def test_polling_version_survives_snapshot_disconnect(
     await coordinator.async_shutdown()
 
 
+async def test_reload_preserves_entities_and_replaces_coordinator(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    shutdown = AsyncMock()
+    with (
+        patch(
+            "homeassistant.components.bluetooth.update_coordinator.async_address_present",
+            return_value=False,
+        ),
+        patch.object(
+            DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+        ),
+        patch.object(DolphinSkimmiCoordinator, "async_shutdown", shutdown),
+    ):
+        await setup_entry(hass, entry)
+        original = entry.runtime_data
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data is not original
+    assert shutdown.await_count == 1
+    assert all(
+        hass.states.get(entity_id) is not None for entity_id in SENSOR_ENTITY_IDS
+    )
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def wait_for_writes(client: FakeClient, count: int) -> None:
     """Yield until an asynchronous entity action has written enough frames."""
     for _ in range(100):
@@ -1089,6 +1504,151 @@ def parse_write(frame: bytes) -> tuple[str, str]:
     opcode = frame[8:10].hex()
     body_length = int.from_bytes(frame[10:12], "little")
     return opcode, frame[12 : 12 + body_length].hex()
+
+
+async def test_vacuum_start_exits_manual_mode_before_starting_cycle(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    coordinator._client = FakeClient()
+    await coordinator.telemetry.session_started()
+    coordinator.telemetry.handle_protocol_notification(
+        None, status_response(cycle_type=8)
+    )
+
+    async def accept_idle_status() -> None:
+        coordinator.telemetry.handle_protocol_notification(None, status_response())
+
+    with (
+        patch.object(coordinator.control, "_all_off_once", new=AsyncMock()) as all_off,
+        patch.object(
+            coordinator.control, "_send_control_command", new=AsyncMock()
+        ) as command,
+        patch.object(coordinator.telemetry, "request", new=AsyncMock()) as request,
+        patch.object(
+            coordinator.control, "_request_fresh_status", side_effect=accept_idle_status
+        ),
+    ):
+        await coordinator.async_start_cleaning()
+
+    all_off.assert_not_awaited()
+    assert [call.args for call in command.await_args_list] == [
+        (0x010A,),
+        (0x0300, bytes.fromhex("0011007800000000")),
+    ]
+    assert not request.await_args_list
+    assert not coordinator._manual_status_observed
+    await coordinator.async_shutdown()
+
+
+async def test_concurrent_manual_actions_send_direct_motor_frames(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+    await coordinator.telemetry.session_started()
+    coordinator.telemetry.handle_protocol_notification(None, status_response())
+    client.writes.clear()
+
+    first = asyncio.create_task(
+        coordinator.async_manual_control_raw(
+            right_speed=1,
+            left_speed=2,
+            front_speed=3,
+            timeout=5,
+        )
+    )
+    second = asyncio.create_task(
+        coordinator.async_manual_control_raw(
+            right_speed=4,
+            left_speed=5,
+            front_speed=6,
+            timeout=5,
+        )
+    )
+    await asyncio.gather(first, second)
+    assert [parse_write(frame) for frame in client.writes] == [
+        ("0901", "01020300"),
+        ("0901", "04050600"),
+    ]
+    assert coordinator.manual.snapshot.raw_speeds == (4, 5, 6)
+    assert coordinator.control._manual_stream_task is not None
+    coordinator.manual.clear()
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_same_opcode_ack_waiters_follow_serialized_write_order(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+
+    first = asyncio.create_task(
+        coordinator.control._send_tracked(0x0109, build_manual_body(-100, -100, 0))
+    )
+    second = asyncio.create_task(
+        coordinator.control._send_tracked(0x0109, build_manual_body(100, 100, 0))
+    )
+    await wait_for_writes(client, 2)
+    assert [parse_write(frame) for frame in client.writes] == [
+        ("0901", "9c9c0000"),
+        ("0901", "64640000"),
+    ]
+
+    coordinator._handle_protocol_notification(
+        None, response_frame("0901", bytes.fromhex("51000000"))
+    )
+    coordinator._handle_protocol_notification(
+        None, response_frame("0901", bytes.fromhex("50000000"))
+    )
+    with pytest.raises(ControlCommandRejected):
+        await first
+    await second
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_control_ack_timeout_resets_ambiguous_session(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    coordinator._client = client
+
+    with (
+        patch(
+            "custom_components.dolphin_skimmi.control.ACK_TIMEOUT_SECONDS",
+            0.01,
+        ),
+        pytest.raises(ControlAckTimeout),
+    ):
+        await coordinator.control._send_control_command(0x0103)
+
+    assert coordinator._client is None
+    assert client.disconnect_calls == 1
+    assert not coordinator.control._responses._order
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_snapshot_settle_waits_for_reads_and_protocol_quiet(
@@ -1392,6 +1952,45 @@ async def test_periodic_lease_logging_stops_when_disconnected(hass: HomeAssistan
         assert timer.cancelled()
         assert coordinator._lease_log_timer is None
     await coordinator.async_shutdown()
+
+
+async def test_hass_stop_runs_graceful_ble_cleanup(hass: HomeAssistant) -> None:
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    entry = make_entry()
+    with patch.object(DolphinSkimmiCoordinator, "async_start", return_value=lambda: None):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    client = FakeClient()
+    client.stop_notify = AsyncMock()
+    coordinator._client = client
+    coordinator._notify_subscriptions[id(client)] = {PROTOCOL_NOTIFY_CHAR, LOG_NOTIFY_CHAR}
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    assert coordinator._shutdown_started
+    assert not coordinator.connected
+    assert client.disconnect_calls == 1
+    assert [call.args[0] for call in client.stop_notify.await_args_list] == [PROTOCOL_NOTIFY_CHAR, LOG_NOTIFY_CHAR]
+    await coordinator.async_shutdown()
+    assert client.disconnect_calls == 1
+
+
+async def test_unload_removes_hass_stop_listener(hass: HomeAssistant) -> None:
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    entry = make_entry()
+    shutdown = AsyncMock()
+    with (
+        patch.object(DolphinSkimmiCoordinator, "async_start", return_value=lambda: None),
+        patch.object(DolphinSkimmiCoordinator, "async_shutdown", shutdown),
+    ):
+        await setup_entry(hass, entry)
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        shutdown.assert_awaited_once()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+        shutdown.assert_awaited_once()
 
 
 async def test_battery_log_refresh_is_suppressed_only_during_idle_teardown(hass: HomeAssistant) -> None:
