@@ -74,3 +74,13 @@ To run the shared protocol and telemetry tests, use the test extra.
 uv sync --extra test
 uv run --extra test pytest -q tests/test_dolphin_skimmi_protocol.py tests/test_dolphin_skimmi_telemetry.py
 ```
+
+Home Assistant tests require Python 3.14.2 or newer.
+
+```sh
+uv sync --extra test --extra ha-test
+uv run --extra test --extra ha-test pytest -q
+```
+
+The `ha-test` and `proxy` extras use separate environments because their
+Bluetooth dependency constraints conflict.
