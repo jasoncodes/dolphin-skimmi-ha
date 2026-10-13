@@ -26,6 +26,7 @@ SENSOR_TRANSLATION_KEYS: dict[str, str] = {
     SensorKey.PCB_OPERATING_HOURS: "pcb_operating_hours",
     SensorKey.CLEANING_CYCLE_COUNTER: "cleaning_cycle_counter",
     SensorKey.CHARGING_COUNTER: "charging_counter",
+    SensorKey.MOTOR_FAULT_RATE: "motor_fault_rate",
 }
 
 
@@ -52,4 +53,5 @@ SENSOR_LABELS: dict[str, str] = {
     SensorKey.PCB_OPERATING_HOURS: "PCB operating hours",
     SensorKey.CLEANING_CYCLE_COUNTER: "Cleaning cycle counter",
     SensorKey.CHARGING_COUNTER: "Charging counter",
+    SensorKey.MOTOR_FAULT_RATE: "Motor faults in last 10 seconds",
 }

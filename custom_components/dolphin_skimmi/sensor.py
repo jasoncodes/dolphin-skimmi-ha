@@ -54,6 +54,7 @@ _SENSOR_DEFINITIONS: tuple[tuple[str, str, SensorDeviceClass | None, str | None]
     (SensorKey.PCB_OPERATING_HOURS, SENSOR_TRANSLATION_KEYS[SensorKey.PCB_OPERATING_HOURS], None, UnitOfTime.HOURS),
     (SensorKey.CLEANING_CYCLE_COUNTER, SENSOR_TRANSLATION_KEYS[SensorKey.CLEANING_CYCLE_COUNTER], None, None),
     (SensorKey.CHARGING_COUNTER, SENSOR_TRANSLATION_KEYS[SensorKey.CHARGING_COUNTER], None, None),
+    (SensorKey.MOTOR_FAULT_RATE, SENSOR_TRANSLATION_KEYS[SensorKey.MOTOR_FAULT_RATE], None, None),
 )
 _SENSOR_UNIQUE_ID_SUFFIXES = {
     SensorKey.LAST_QUICK_UPDATE: "last_update",
@@ -164,6 +165,8 @@ class DolphinSkimmiTelemetrySensor(DolphinSkimmiEntity, SensorEntity):
             SensorKey.CLEANING_CYCLE_COUNTER,
             SensorKey.CHARGING_COUNTER,
         }:
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if key == SensorKey.MOTOR_FAULT_RATE:
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property

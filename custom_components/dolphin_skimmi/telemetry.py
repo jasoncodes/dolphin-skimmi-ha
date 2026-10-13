@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -213,6 +214,7 @@ class SensorKey:
     PCB_OPERATING_HOURS = "pcb_operating_hours"
     CLEANING_CYCLE_COUNTER = "cleaning_cycle_counter"
     CHARGING_COUNTER = "charging_counter"
+    MOTOR_FAULT_RATE = "motor_fault_rate"
 
 
 ResetReason = Literal["log_timeout", "poll_timeout"]
@@ -256,6 +258,7 @@ _SENSOR_KEYS = (
     SensorKey.PCB_OPERATING_HOURS,
     SensorKey.CLEANING_CYCLE_COUNTER,
     SensorKey.CHARGING_COUNTER,
+    SensorKey.MOTOR_FAULT_RATE,
 )
 
 LOG_BATTERY_SENSOR_KEYS = frozenset(
@@ -316,6 +319,7 @@ class TelemetryEngine:
 
     FALLBACK_SECONDS = 60.0
     STALE_SECONDS = 120.0
+    MOTOR_FAULT_WINDOW_SECONDS = 10.0
 
     def __init__(
         self,
@@ -377,6 +381,7 @@ class TelemetryEngine:
         self._reconnect_status: SystemStatus | None = None
         self._reconnect_cleaning_cycle_counter: int | None = None
         self._log_only = False
+        self._motor_fault_times: deque[float] = deque()
 
     @property
     def values(self) -> dict[str, object | None]:
@@ -415,6 +420,7 @@ class TelemetryEngine:
         """Start a fresh normal or debug-log-only telemetry session."""
         from .protocol import DebugEnvelopeDecoder
 
+        self._motor_fault_times.clear()
         self._session_id += 1
         if self._scheduler_task is not None:
             self._scheduler_task.cancel()
@@ -439,9 +445,10 @@ class TelemetryEngine:
         self._reconnect_status = None
         self._reconnect_cleaning_cycle_counter = None
         self._log_only = log_only
+        self._publish_motor_fault_count()
         if not log_only:
             await self._request_snapshot()
-            self._scheduler_task = asyncio.create_task(self._schedule_deadlines())
+        self._scheduler_task = asyncio.create_task(self._schedule_deadlines())
 
     async def session_stopped(
         self,
@@ -551,6 +558,12 @@ class TelemetryEngine:
                 record.facility,
                 record.message,
             )
+            if record.facility == "Detection" and re.fullmatch(
+                r"Motor fault motor index \d+ with fault \d+", record.message
+            ):
+                now = self._monotonic()
+                self._motor_fault_times.append(now)
+                self._publish_motor_fault_count()
             if record.severity != "I" or record.facility != "Manager":
                 continue
             battery = parse_battery_message(record.message)
@@ -643,9 +656,33 @@ class TelemetryEngine:
                 }:
                     self._ensure_battery_request()
 
+    def _publish_motor_fault_count(self) -> None:
+        """Expire observed faults even when no new fault records arrive."""
+        now = self._monotonic()
+        while self._motor_fault_times and (
+            now - self._motor_fault_times[0] >= self.MOTOR_FAULT_WINDOW_SECONDS
+        ):
+            self._motor_fault_times.popleft()
+        count = len(self._motor_fault_times)
+        if (
+            self._available[SensorKey.MOTOR_FAULT_RATE]
+            and self._values[SensorKey.MOTOR_FAULT_RATE] == count
+        ):
+            return
+        self._publish(
+            SensorKey.MOTOR_FAULT_RATE,
+            count,
+            available=True,
+            source="log",
+            received_at=self._wall_clock(),
+        )
+
     async def process_deadlines(self) -> None:
         """Process fallback and stale deadlines; exposed for deterministic tests."""
-        if self._started_at is None or self._log_only:
+        if self._started_at is None:
+            return
+        self._publish_motor_fault_count()
+        if self._log_only:
             return
         now = self._monotonic()
         snapshot_requested = False

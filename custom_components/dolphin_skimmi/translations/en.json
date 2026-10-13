@@ -107,6 +107,7 @@
       "pcb_operating_hours": {"name": "PCB operating hours"},
       "cleaning_cycle_counter": {"name": "Cleaning cycle counter"},
       "charging_counter": {"name": "Charging counter"},
+      "motor_fault_rate": {"name": "Motor faults in last 10 seconds"},
       "advertisement_rssi": {"name": "Advertisement RSSI"},
       "drive_command": {"name": "Drive command"},
       "front_paddle_command": {"name": "Front paddle command"}

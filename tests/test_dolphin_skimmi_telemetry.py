@@ -827,7 +827,7 @@ def test_engine_strictly_rejects_non_battery_debug_records(payload: bytes) -> No
         assert [frame[8:10].hex() for frame in sent] == [
             "0d00", "0701", "1300"
         ]
-        assert not any(engine.availability.values())
+        assert not any(value for key, value in engine.availability.items() if key != SensorKey.MOTOR_FAULT_RATE)
         await engine.session_stopped()
 
     asyncio.run(run())
@@ -965,7 +965,7 @@ def test_log_only_session_publishes_debug_telemetry_without_sending_frames() -> 
         assert sent == []
         assert battery_logs == 1
         assert engine.values[SensorKey.BATTERY_SOC] == 82
-        assert engine._scheduler_task is None
+        assert engine._scheduler_task is not None
 
         await engine.session_stopped(preserve_log_values=True)
         assert engine.values[SensorKey.BATTERY_SOC] == 82
@@ -999,6 +999,7 @@ def test_protocol_stream_publishes_battery_and_status_responses_independently() 
             on_sensor_update=updates.append,
         )
         await engine.session_started()
+        updates.clear()  # Ignore the session-start motor fault count.
         battery = response_frame(
             "0d00", bytes.fromhex("5000af2d 2400 f100 63 00 0000")
         )
@@ -1333,7 +1334,7 @@ def test_session_stop_cancels_scheduler_and_publishes_every_sensor_unavailable()
         await engine.session_stopped()
 
         assert engine._scheduler_task is None
-        assert len(updates) == 20
+        assert len(updates) == 21
         assert all(not update.available for update in updates)
         assert all(value is None for value in engine.values.values())
         assert not any(engine.availability.values())
@@ -1490,6 +1491,47 @@ def test_battery_log_publishes_without_followup_reads_when_teardown_starts() -> 
         assert engine.values[SensorKey.PV_VOLTAGE] == 11.0
         assert engine.values[SensorKey.LAST_FULL_UPDATE] is not None
         assert all(not requests for requests in engine._pending.values())
+        await engine.session_stopped()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("log_only", [False, True])
+def test_motor_fault_count_initializes_expires_and_resets(log_only: bool) -> None:
+    async def run() -> None:
+        clock = FakeClock()
+
+        async def send(_frame: bytes) -> None:
+            return
+
+        async def reset(_reason: str) -> None:
+            raise AssertionError("unexpected reset")
+
+        engine = TelemetryEngine(send_frame=send, reset_connection=reset, monotonic=clock)
+        await engine.session_started(log_only=log_only)
+        assert engine.values[SensorKey.MOTOR_FAULT_RATE] == 0
+        assert engine.availability[SensorKey.MOTOR_FAULT_RATE]
+        for message in [
+            "[Scan] Motors Fault - detectionBitMap = 100000000",
+            "[Motion] Motors Rescue Motion Completed 0 Step",
+        ]:
+            engine.handle_debug_notification(None, encode_debug_record(f"[W] 1: {message}\r\n".encode()))
+        assert engine.values[SensorKey.MOTOR_FAULT_RATE] == 0
+        fault = "[Detection] Motor fault motor index 0 with fault 7"
+        engine.handle_debug_notification(None, encode_debug_record(f"[W] 2: {fault}\r\n".encode()))
+        clock.value = 2
+        engine.handle_debug_notification(None, encode_debug_record(f"[W] 2002: {fault}\r\n".encode()))
+        assert engine.values[SensorKey.MOTOR_FAULT_RATE] == 2
+        clock.value = 10
+        await engine.process_deadlines()
+        assert engine.values[SensorKey.MOTOR_FAULT_RATE] == 1
+        clock.value = 12
+        await engine.process_deadlines()
+        assert engine.values[SensorKey.MOTOR_FAULT_RATE] == 0
+        await engine.session_stopped()
+        assert not engine.availability[SensorKey.MOTOR_FAULT_RATE]
+        await engine.session_started(log_only=log_only)
+        assert engine.values[SensorKey.MOTOR_FAULT_RATE] == 0
         await engine.session_stopped()
 
     asyncio.run(run())
