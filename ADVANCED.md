@@ -34,7 +34,10 @@ telemetry went stale. Battery and status polling continue.
 The vacuum also exposes `pickup_control` with `spin`, `come_over`, and `stop`
 actions, plus native Spin, Come over, and Cancel pickup buttons. Movement sends
 a forward latch for Come over or a left-turn latch for Spin, with pickup mode
-enabled. Steering temporarily overrides the latch. Release restores it. Motor intent repeats every second using the shared manual
+enabled. Steering temporarily overrides the latch. Release restores it. Before
+either drive motor reverses, both drive motors stop for 250 ms while the front
+paddle keeps its requested speed. New input during that pause supersedes the
+pending direction. Motor intent repeats every second using the shared manual
 ACK heartbeat. An idle status clears the latch, so wall detection cannot
 restart motion. Cancel pickup clears
 motion, sends all-off, and exits manual/pickup mode. Left and right turns also

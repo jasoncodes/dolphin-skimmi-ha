@@ -28,6 +28,7 @@ from .transport import SerializedFrameWriter
 
 ACK_TIMEOUT_SECONDS = 10.0
 MANUAL_REPEAT_SECONDS = 1.0
+MANUAL_DIRECTION_CHANGE_SECONDS = 0.25
 MANUAL_ACK_SILENCE_SECONDS = 5.0
 PICKUP_MODE_SETTLE_SECONDS = 0.2
 MANUAL_SESSION_IDLE_SECONDS = 20.0
@@ -699,6 +700,32 @@ class ControlEngine:
 
     async def _async_send_manual_speeds(self, speeds: tuple[int, int, int]) -> None:
         """Send current motor intent without pairing indistinguishable ACKs."""
+        previous = tuple(
+            int.from_bytes(bytes([value]), "little", signed=True)
+            for value in self._manual_stream_body[:2]
+        )
+        reversing = self._manual_stream_task is not None and any(
+            before * after < 0 for before, after in zip(previous, speeds[:2])
+        )
+        if reversing:
+            generation = self._manual_generation
+            transport_generation = self._manual_transport_generation
+            stream_task = self._manual_stream_task
+            # Repeats must also carry stopped drive motors during the pause.
+            self._manual_stream_body = build_manual_body(0, 0, speeds[2])
+            await self._send_frame(
+                build_command_frame(0x0109, self._manual_stream_body)
+            )
+            self._manual_sent_at = self._monotonic()
+            await asyncio.sleep(MANUAL_DIRECTION_CHANGE_SECONDS)
+            if (
+                generation != self._manual_generation
+                or transport_generation != self._manual_transport_generation
+                or stream_task is not self._manual_stream_task
+                or self._shutting_down
+                or self.manual.current_speeds() != speeds
+            ):
+                return
         self._manual_status_observed = True
         self._manual_stream_body = build_manual_body(*speeds)
         if self._manual_stream_task is None:

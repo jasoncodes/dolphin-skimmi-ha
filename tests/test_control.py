@@ -477,6 +477,7 @@ async def test_manual_queue_keeps_latest_stateful_request() -> None:
 
     assert writes == [
         (0x0109, build_manual_body(100, 100, 0)),
+        (0x0109, build_manual_body(0, 0, 0)),
         (0x0109, build_manual_body(-20, -100, 0)),
     ]
     await engine.async_shutdown()
@@ -583,3 +584,151 @@ async def test_shutdown_sends_best_effort_all_off_and_clears_state() -> None:
 
 async def _noop() -> None:
     """Provide a successful no-op status callback for test harnesses."""
+
+
+@pytest.mark.parametrize(
+    ("initial", "direction", "expected"),
+    [
+        ("forward", "steer_left", (-100, 100, -10)),
+        ("forward", "steer_right", (100, -100, -10)),
+        ("forward", "backward", (100, 100, -10)),
+        ("backward", "forward", (-100, -100, -10)),
+    ],
+)
+async def test_drive_reversal_stops_for_250_ms(initial, direction, expected) -> None:
+    harness = Harness(status_value=status(program="manual"))
+    writes = []
+    original_send = harness.engine._send_frame
+
+    async def timed_send(frame):
+        writes.append(asyncio.get_running_loop().time())
+        await original_send(frame)
+
+    harness.engine._send_frame = timed_send
+    try:
+        await harness.engine.async_manual_control(
+            channel="front", direction="forward", latch=True
+        )
+        await harness.engine.async_manual_control(
+            channel="drive", direction=initial, timeout=5
+        )
+        start = len(harness.writes)
+        await harness.engine.async_manual_control(
+            channel="drive", direction=direction, timeout=5
+        )
+        assert harness.writes[start:] == [
+            (0x0109, build_manual_body(0, 0, -10)),
+            (0x0109, build_manual_body(*expected)),
+        ]
+        assert writes[-1] - writes[-2] >= 0.25
+    finally:
+        await harness.engine.async_shutdown()
+
+
+@pytest.mark.parametrize("replacement", ["stop", "release", "forward", "steer_right"])
+async def test_new_request_during_reversal_supersedes_old_direction(
+    replacement,
+) -> None:
+    harness = Harness(status_value=status(program="manual"))
+    stopped = asyncio.Event()
+    original_send = harness.engine._send_frame
+
+    async def observe_send(frame):
+        await original_send(frame)
+        if harness.writes[-1] == (0x0109, bytes(4)):
+            stopped.set()
+
+    harness.engine._send_frame = observe_send
+    try:
+        await harness.engine.async_manual_control(
+            channel="drive", direction="forward", timeout=5
+        )
+        start = len(harness.writes)
+        turning = asyncio.create_task(
+            harness.engine.async_manual_control(
+                channel="drive", direction="steer_left", timeout=5
+            )
+        )
+        await asyncio.wait_for(stopped.wait(), 1)
+        options = {} if replacement in {"stop", "release"} else {"timeout": 5}
+        await harness.engine.async_manual_control(
+            channel="drive", direction=replacement, **options
+        )
+        await turning
+        assert (0x0109, build_manual_body(-100, 100, 0)) not in harness.writes[start:]
+        expected = {
+            "stop": (0, 0, 0),
+            "release": (0, 0, 0),
+            "forward": (-100, -100, 0),
+            "steer_right": (100, -100, 0),
+        }[replacement]
+        assert harness.writes[-1] == (0x0109, build_manual_body(*expected))
+    finally:
+        await harness.engine.async_shutdown()
+
+
+async def test_curved_steering_does_not_stop_drive() -> None:
+    harness = Harness(status_value=status(program="manual"))
+    try:
+        await harness.engine.async_manual_control(
+            channel="drive", direction="forward", latch=True
+        )
+        start = len(harness.writes)
+        await harness.engine.async_manual_control(
+            channel="drive", direction="steer_left", timeout=5
+        )
+        await harness.engine.async_manual_control(channel="drive", direction="release")
+        assert harness.writes[start:] == [
+            (0x0109, build_manual_body(-100, -20, 0)),
+            (0x0109, build_manual_body(-100, -100, 0)),
+        ]
+    finally:
+        await harness.engine.async_shutdown()
+
+
+async def test_transport_loss_during_reversal_does_not_resume_motion() -> None:
+    harness = Harness(status_value=status(program="manual"))
+    stopped = asyncio.Event()
+    original_send = harness.engine._send_frame
+
+    async def observe_send(frame):
+        await original_send(frame)
+        if harness.writes[-1] == (0x0109, bytes(4)):
+            stopped.set()
+
+    harness.engine._send_frame = observe_send
+    try:
+        await harness.engine.async_manual_control(
+            channel="drive", direction="forward", timeout=5
+        )
+        start = len(harness.writes)
+        turning = asyncio.create_task(
+            harness.engine.async_manual_control(
+                channel="drive", direction="steer_left", timeout=5
+            )
+        )
+        await asyncio.wait_for(stopped.wait(), 1)
+        harness.engine.notify_transport_lost()
+        await turning
+        assert harness.writes[start:] == [(0x0109, bytes(4))]
+        assert not harness.engine.manual.snapshot.active
+    finally:
+        await harness.engine.async_shutdown()
+
+
+async def test_raw_drive_reversal_also_stops() -> None:
+    harness = Harness(status_value=status(program="manual"))
+    try:
+        await harness.engine.async_manual_control_raw(
+            right_speed=-80, left_speed=-80, front_speed=10, timeout=5
+        )
+        start = len(harness.writes)
+        await harness.engine.async_manual_control_raw(
+            right_speed=-80, left_speed=80, front_speed=10, timeout=5
+        )
+        assert harness.writes[start:] == [
+            (0x0109, build_manual_body(0, 0, 10)),
+            (0x0109, build_manual_body(-80, 80, 10)),
+        ]
+    finally:
+        await harness.engine.async_shutdown()
