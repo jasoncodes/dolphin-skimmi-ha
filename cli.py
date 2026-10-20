@@ -572,6 +572,7 @@ class SkimmiSession:
                 "Commands:\n"
                 "  start [eco|edge-free|edge|leaves]\n"
                 "  stop\n"
+                "  reboot              restart the robot (disconnects Bluetooth)\n"
                 "  manual <right> <left> <front> [seconds]\n"
                 "  send <opcode> [payload-hex]\n"
                 "                      raw send bypasses ACKs, sequencing, status, and timed stopping\n"
@@ -588,6 +589,11 @@ class SkimmiSession:
                 raise ValueError("Usage: start [eco|edge-free|edge|leaves]")
             program = _parse_program(args[0]) if args else "eco"
             await self.control.async_start_program(program)
+            return
+        if name == "reboot":
+            if args:
+                raise ValueError("Usage: reboot")
+            await self.control.async_reboot()
             return
         if name == "stop":
             if args:

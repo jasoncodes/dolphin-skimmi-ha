@@ -20,6 +20,7 @@ starts it immediately.
 start [eco|edge-free|edge|leaves]
 stop
 manual <right> <left> <front> [seconds]
+reboot
 send <opcode> [payload-hex]
 ```
 

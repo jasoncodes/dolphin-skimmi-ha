@@ -89,3 +89,12 @@ during a held session.
 Ordinary polling gaps retain the observed vacuum activity. After two poll
 intervals plus a 30-second grace period without a successful status refresh,
 live state becomes unavailable until a successful refresh restores it.
+
+## Restarting over Bluetooth
+
+Use the **Reboot** configuration button or the interactive CLI command
+`reboot` to restart the robot over BLE. The command waits for an acknowledgement.
+Bluetooth then disconnects while the robot restarts. It was confirmed on
+firmware 21.33 by a successful ACK and reset uptime. It requires a responsive
+command handler and has not recovered the observed state where BLE connects
+but commands receive no acknowledgements.

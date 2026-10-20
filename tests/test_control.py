@@ -56,6 +56,32 @@ def response(opcode: int, body: bytes = SUCCESS) -> ProtocolFrame:
     )
 
 
+@pytest.mark.asyncio
+async def test_reboot_sends_once_without_requesting_status() -> None:
+    harness = Harness()
+    await harness.engine.async_reboot()
+    assert harness.writes == [(0x0317, b"")]
+    assert harness.status_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_reboot_timeout_does_not_retry_or_send_motor_commands(monkeypatch) -> None:
+    harness = Harness()
+    monkeypatch.setattr(control_module, "ACK_TIMEOUT_SECONDS", 0.01)
+
+    async def send_without_ack(frame: bytes) -> None:
+        from custom_components.dolphin_skimmi.protocol import parse_frames
+
+        frames, _ = parse_frames(frame)
+        harness.writes.append((frames[0].opcode_value, frames[0].body))
+
+    harness.engine._send_frame = send_without_ack
+    with pytest.raises(ControlAckTimeout):
+        await harness.engine.async_reboot()
+    assert harness.writes == [(0x0317, b"")]
+    assert harness.status_requests == 0
+
+
 class Harness:
     """Automatically acknowledge writes and expose fresh status requests."""
 

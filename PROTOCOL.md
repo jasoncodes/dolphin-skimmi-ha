@@ -523,6 +523,16 @@ voltage was still present. Expose its raw count in seconds.
 
 ## Commands and sent data
 
+### `0x0317`: reboot
+
+Send an empty body (wire opcode `17 03`). On firmware 21.33 the robot acknowledged
+with `50 00 00 00`, disconnected, and restarted. It can reset even if the
+ACK does not reach the client. Send the command once, then reconnect and
+check uptime to confirm the restart.
+
+Request: `4d4c4b4a646e0a0a17030000414ef1df`.
+ACK: `4d4c4b4a6e640a0a170304005000000091a66a98`.
+
 ### `0x0201`: write a configuration parameter
 
 The generic setter body has the form

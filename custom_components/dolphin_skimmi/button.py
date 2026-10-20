@@ -2,7 +2,7 @@
 
 from typing import Any, ClassVar, override
 
-from homeassistant.components.button import ButtonEntity
+from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
@@ -24,6 +24,7 @@ async def async_setup_entry(
             DolphinSkimmiTemporaryDisconnectButton(entry.runtime_data, entry),
             DolphinSkimmiQuickUpdateButton(entry.runtime_data, entry),
             DolphinSkimmiFullUpdateButton(entry.runtime_data, entry),
+            DolphinSkimmiRebootButton(entry.runtime_data, entry),
             DolphinSkimmiStartButton(entry.runtime_data, entry, "eco"),
             DolphinSkimmiStartButton(entry.runtime_data, entry, "edge_free"),
             DolphinSkimmiStartButton(entry.runtime_data, entry, "edge"),
@@ -34,6 +35,29 @@ async def async_setup_entry(
             DolphinSkimmiPickupButton(entry.runtime_data, entry, "spin"),
         ]
     )
+
+
+class DolphinSkimmiRebootButton(DolphinSkimmiEntity, ButtonEntity):
+    """Restart the robot over BLE."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_device_class = ButtonDeviceClass.RESTART
+    _attr_icon = "mdi:restart"
+    _attr_translation_key = "reboot"
+
+    def __init__(
+        self, coordinator: DolphinSkimmiCoordinator, entry: ConfigEntry[Any]
+    ) -> None:
+        super().__init__(coordinator, entry, "reboot")
+
+    @property
+    @override
+    def available(self) -> bool:
+        return self.coordinator.controls_available
+
+    @override
+    async def async_press(self) -> None:
+        await self.coordinator.async_reboot()
 
 
 class DolphinSkimmiPickupButton(DolphinSkimmiEntity, ButtonEntity):

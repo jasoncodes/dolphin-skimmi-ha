@@ -2475,7 +2475,13 @@ async def test_mode_start_button_delegates_its_mode(hass: HomeAssistant) -> None
     await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_stop_button_delegates_to_coordinator(hass: HomeAssistant) -> None:
+@pytest.mark.parametrize(
+    ("entity_id", "method"),
+    [(STOP_BUTTON_ENTITY_ID, "async_stop_cleaning"), ("button.skimmi01_reboot", "async_reboot")],
+)
+async def test_control_button_delegates_to_coordinator(
+    hass: HomeAssistant, entity_id: str, method: str
+) -> None:
     entry = make_entry()
     with patch.object(
         DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
@@ -2484,12 +2490,12 @@ async def test_stop_button_delegates_to_coordinator(hass: HomeAssistant) -> None
     coordinator = entry.runtime_data
 
     with patch.object(
-        coordinator, "async_stop_cleaning", new=AsyncMock()
+        coordinator, method, new=AsyncMock()
     ) as stop_cleaning:
         await hass.services.async_call(
             "button",
             "press",
-            {"entity_id": STOP_BUTTON_ENTITY_ID},
+            {"entity_id": entity_id},
             blocking=True,
         )
 

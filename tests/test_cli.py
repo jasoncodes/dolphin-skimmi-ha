@@ -258,6 +258,18 @@ def test_cli_parser_keeps_command_arguments_separate() -> None:
     assert parse_repl_command("   ") is None
 
 
+def test_cli_reboot_delegates_to_shared_control() -> None:
+    async def exercise() -> None:
+        session = SkimmiSession(object(), "SKIMMI01", asyncio.Event())
+        session.control.async_reboot = AsyncMock()
+        await session.execute_command(ReplCommand("reboot", ()))
+        session.control.async_reboot.assert_awaited_once_with()
+        with pytest.raises(ValueError, match="Usage: reboot"):
+            await session.execute_command(ReplCommand("reboot", ("extra",)))
+
+    asyncio.run(exercise())
+
+
 def test_cli_start_delegates_directly_to_shared_start() -> None:
     async def exercise() -> None:
         session = SkimmiSession(object(), "SKIMMI01", asyncio.Event())

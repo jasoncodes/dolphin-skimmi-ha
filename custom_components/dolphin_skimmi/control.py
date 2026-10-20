@@ -283,6 +283,13 @@ class ControlEngine:
             await self._send_control_command(0x0300, start_body)
             await self._request_fresh_status()
 
+    async def async_reboot(self) -> None:
+        """Request one reboot without retrying or polling the restarting device."""
+        async with self._operation():
+            self._stop_manual_stream()
+            self._cancel_manual_idle_exit()
+            await self._send_tracked(0x0317)
+
     async def async_stop_cleaning(self) -> None:
         """Exit manual mode or stop the current automatic cleaning cycle."""
         async with self._operation():

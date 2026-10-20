@@ -1851,6 +1851,18 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         finally:
             self._release_control_hold(lease)
 
+    async def async_reboot(self) -> None:
+        """Connect and request a reboot; Bluetooth disconnection is expected."""
+        lease = await self._async_prepare_control_connection()
+        try:
+            await self.control.async_reboot()
+        except Exception as err:
+            if isinstance(err, HomeAssistantError):
+                raise
+            raise HomeAssistantError(str(err)) from err
+        finally:
+            self._release_control_hold(lease)
+
     async def async_stop_cleaning(self) -> None:
         """Connect, then delegate Stop to the shared control engine."""
         lease = await self._async_prepare_control_connection()

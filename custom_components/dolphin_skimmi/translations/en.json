@@ -48,6 +48,7 @@
       }
     },
     "button": {
+      "reboot": {"name": "Reboot"},
       "stay_connected_override": {
         "name": "Temporary connect"
       },

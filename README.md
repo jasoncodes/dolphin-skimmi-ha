@@ -65,6 +65,8 @@ often use the app, choose **On demand** in the integration’s settings.
 
 - **Skimmi doesn’t appear during setup.** Close the app, wake the robot,
   check Bluetooth range, and repeat the three-second pairing step.
+- **The robot is connected but needs a restart.** Use **Reboot** on the
+  device page. Bluetooth disconnects while the robot restarts.
 - **The robot responds to its button but still doesn’t appear.** Hold the
   button for about 30 seconds and release it after the blue flash. This
   forces a restart. Wait for the green heartbeat, then try pairing again.
