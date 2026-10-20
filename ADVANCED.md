@@ -90,6 +90,39 @@ Ordinary polling gaps retain the observed vacuum activity. After two poll
 intervals plus a 30-second grace period without a successful status refresh,
 live state becomes unavailable until a successful refresh restores it.
 
+## Firmware message events
+
+Each checksum-valid structured firmware debug message received during an
+active BLE session fires a `dolphin_skimmi_debug_message` Home Assistant event.
+Event data contains `device_id` (the Home Assistant device shared by the
+vacuum, buttons, and sensors),
+`severity`
+(`info`, `warning`, or `error`), `firmware_timestamp_ms` (the firmware counter, not a
+calendar timestamp), `facility`, and `message`. Repeated messages each fire
+an event. Battery messages and routine detection messages are included.
+Automations choose which messages matter.
+
+For example, this automation trigger matches the explicit IR sensor warning
+without interpreting the numeric detection masks. Replace the device ID with
+your robot's Home Assistant device ID (also returned by
+`device_id('vacuum.your_skimmi')` in Home Assistant's template editor, using
+your vacuum's entity ID).
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: dolphin_skimmi_debug_message
+    event_data:
+      device_id: "YOUR_SKIMMI_DEVICE_ID"
+      facility: Scan
+      message: Left or Right IR Sensor Stuck Below Object Detection
+```
+
+Conditions and recovery actions belong in the automation. The integration
+does not automatically reboot in response to firmware messages. These events
+do not require DEBUG logging, change the connection policy, or replay messages
+missed while disconnected. The decoder only emits complete, structured records.
+
 ## Restarting over Bluetooth
 
 Use the **Reboot** configuration button or the interactive CLI command

@@ -1,6 +1,7 @@
 """Constants for the Dolphin Skimmi integration."""
 
 DOMAIN = "dolphin_skimmi"
+EVENT_DEBUG_MESSAGE = f"{DOMAIN}_debug_message"
 CONF_ADDRESS = "address"
 CONF_CONNECTION_MODE = "connection_mode"
 CONF_POLL_INTERVAL_MINUTES = "poll_interval_minutes"

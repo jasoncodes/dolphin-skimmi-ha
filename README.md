@@ -73,7 +73,7 @@ often use the app, choose **On demand** in the integration’s settings.
 
 ## More information
 
-- [Connection settings and sensors](ADVANCED.md)
+- [Connection settings, sensors, firmware events, and automations](ADVANCED.md)
 - [Standalone Bluetooth CLI and tests](CLI.md)
 - [Bluetooth protocol](PROTOCOL.md)
 - [MIT licence](LICENSE)

@@ -14,6 +14,7 @@ from homeassistant.components.bluetooth.active_update_coordinator import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
 
 from .configuration import (
@@ -39,6 +40,7 @@ from .const import (
     CONNECTION_MODE_STAY_CONNECTED,
     DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
     DEFAULT_POLL_INTERVAL_MINUTES,
+    EVENT_DEBUG_MESSAGE,
     FULL_UPDATE_TIMEOUT_SECONDS,
     LOG_NOTIFY_CHAR,
     PROTOCOL_NOTIFY_CHAR,
@@ -61,6 +63,7 @@ from .telemetry import (
     CURRENT_SENSOR_KEYS,
     DISCONNECTED_SNAPSHOT_SENSOR_KEYS,
     BatteryTelemetry,
+    DebugLogMessage,
     ResetReason,
     SensorKey,
     SensorUpdate,
@@ -146,6 +149,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             acquire_lease=self._connection_manager.acquire,
             reset_connection=self._async_reset_from_telemetry,
             on_sensor_update=self._handle_sensor_update,
+            on_debug_message=self._handle_debug_message,
             on_system_status=self._handle_system_status,
             on_battery_log=self._handle_battery_log,
             should_refresh_after_battery_log=self._should_refresh_after_battery_log,
@@ -2115,6 +2119,25 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     def _handle_manual_cleanup_change(self, active: bool) -> None:
         self._manual_cleanup_active = active
         self._sync_connection_leases()
+
+    @callback
+    def _handle_debug_message(self, record: DebugLogMessage) -> None:
+        """Expose received firmware messages for user-defined automations."""
+        device = dr.async_get(self.hass).async_get_device(
+            connections={(dr.CONNECTION_BLUETOOTH, self.address)}
+        )
+        self.hass.bus.async_fire(
+            EVENT_DEBUG_MESSAGE,
+            {
+                "device_id": device.id if device is not None else None,
+                "severity": {"I": "info", "W": "warning", "E": "error"}[
+                    record.severity
+                ],
+                "firmware_timestamp_ms": record.firmware_timestamp_ms,
+                "facility": record.facility,
+                "message": record.message,
+            },
+        )
 
     @callback
     def _handle_sensor_update(self, _update: SensorUpdate) -> None:

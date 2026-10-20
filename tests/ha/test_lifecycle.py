@@ -24,6 +24,7 @@ from custom_components.dolphin_skimmi.const import (
     CONNECTION_MODE_POLLING,
     CONNECTION_MODE_STAY_CONNECTED,
     DOMAIN,
+    EVENT_DEBUG_MESSAGE,
     LOG_NOTIFY_CHAR,
     PROTOCOL_NOTIFY_CHAR,
     STAY_CONNECTED_OVERRIDE_SECONDS,
@@ -43,6 +44,61 @@ from custom_components.dolphin_skimmi.telemetry import SensorKey, SystemStatus
 
 ADDRESS = "02:11:22:33:44:77"
 TITLE = "SKIMMI01"
+
+
+async def test_firmware_debug_events(hass: HomeAssistant) -> None:
+    """Publish complete valid messages, including repeats, without filtering."""
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    vacuum = er.async_get(hass).async_get("vacuum.skimmi01")
+    assert vacuum is not None
+    assert vacuum.device_id is not None
+    events = []
+    remove_listener = hass.bus.async_listen(EVENT_DEBUG_MESSAGE, events.append)
+    warning = b"[W] 123: [Scan] Left or Right IR Sensor Stuck Below Object Detection\r\n"
+    coordinator.telemetry.handle_debug_notification(None, encode_debug_record(warning))
+    await coordinator.telemetry.session_started(log_only=True)
+    records = [
+        warning,
+        warning,
+        b"[I] 124: [Manager] Bat: v 11464, curr 681, temp 263, soc 82, pv 11634, chgCur 5\r\n",
+        b"[W] 125: [Detection] Detections = 1536\r\n",
+        b"[E] 126: [Motion] Example error\r\n",
+    ]
+    for payload in records:
+        wire = encode_debug_record(payload)
+        coordinator.telemetry.handle_debug_notification(None, wire[:7])
+        coordinator.telemetry.handle_debug_notification(None, wire[7:])
+    corrupt = bytearray(encode_debug_record(warning))
+    corrupt[-1] ^= 1
+    coordinator.telemetry.handle_debug_notification(None, corrupt)
+    coordinator.telemetry.handle_debug_notification(None, encode_debug_record(b"unstructured\r\n"))
+    await coordinator.telemetry.session_stopped()
+    coordinator.telemetry.handle_debug_notification(None, encode_debug_record(warning))
+    await hass.async_block_till_done()
+    remove_listener()
+
+    assert len(events) == len(records)
+    assert events[0].data == {
+        "device_id": vacuum.device_id,
+        "severity": "warning",
+        "firmware_timestamp_ms": 123,
+        "facility": "Scan",
+        "message": "Left or Right IR Sensor Stuck Below Object Detection",
+    }
+    assert events[1].data == events[0].data
+    assert [event.data["severity"] for event in events] == [
+        "warning", "warning", "info", "warning", "error"
+    ]
+    assert [event.data["facility"] for event in events[2:]] == [
+        "Manager", "Detection", "Motion"
+    ]
+
+
 SENSOR_ENTITY_IDS = (
     "sensor.skimmi01_connection_reason",
     "sensor.skimmi01_battery_voltage",

@@ -327,6 +327,7 @@ class TelemetryEngine:
         send_frame: Callable[[bytes], Awaitable[None]],
         reset_connection: Callable[[ResetReason], Awaitable[None]],
         on_sensor_update: Callable[[SensorUpdate], None] | None = None,
+        on_debug_message: Callable[[DebugLogMessage], None] | None = None,
         on_system_status: Callable[[SystemStatus, float | None], None] | None = None,
         on_battery_log: Callable[[], None] | None = None,
         on_battery_snapshot: (
@@ -344,6 +345,7 @@ class TelemetryEngine:
         self._send_frame = send_frame
         self._reset_connection = reset_connection
         self._on_sensor_update = on_sensor_update
+        self._on_debug_message = on_debug_message
         self._on_system_status = on_system_status
         self._on_battery_log = on_battery_log
         self._should_refresh_after_battery_log = should_refresh_after_battery_log
@@ -558,6 +560,8 @@ class TelemetryEngine:
                 record.facility,
                 record.message,
             )
+            if self._on_debug_message is not None:
+                self._on_debug_message(record)
             if record.facility == "Detection" and re.fullmatch(
                 r"Motor fault motor index \d+ with fault \d+", record.message
             ):
