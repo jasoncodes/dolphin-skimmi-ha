@@ -319,6 +319,8 @@ class TelemetryEngine:
 
     FALLBACK_SECONDS = 60.0
     STALE_SECONDS = 120.0
+    RECOVERY_SECONDS = 300.0
+    RECOVERY_RETRY_SECONDS = 30.0
     MOTOR_FAULT_WINDOW_SECONDS = 10.0
 
     def __init__(
@@ -334,6 +336,7 @@ class TelemetryEngine:
             Callable[[BatteryTelemetry, float | None], None] | None
         ) = None,
         on_status_request: Callable[[], None] | None = None,
+        on_recovery_change: Callable[[], None] | None = None,
         should_refresh_after_battery_log: Callable[[], bool] | None = None,
         on_session_stopped: Callable[[bool], Awaitable[None]] | None = None,
         acquire_lease: Callable[[ConnectionReason], ConnectionLease] | None = None,
@@ -351,6 +354,7 @@ class TelemetryEngine:
         self._should_refresh_after_battery_log = should_refresh_after_battery_log
         self._on_battery_snapshot = on_battery_snapshot
         self._on_status_request = on_status_request
+        self._on_recovery_change = on_recovery_change
         self._on_session_stopped = on_session_stopped
         self._title = title
         self._acquire_lease = acquire_lease or ConnectionLifecycleManager().acquire
@@ -372,6 +376,11 @@ class TelemetryEngine:
             "0d00": [], "0701": [], "1300": []
         }
         self._reset_requested = False
+        self._recovery_lease: ConnectionLease | None = None
+        self._recovery_started_at: float | None = None
+        self._recovery_reason: ResetReason = "poll_timeout"
+        self._recovery_missing: set[str] = set()
+        self._recovery_last_request: dict[str, float] = {}
         self._reset_tasks: set[asyncio.Task[None]] = set()
         self._log_recovery_attempted = False
         self._scheduler_task: asyncio.Task[None] | None = None
@@ -384,6 +393,66 @@ class TelemetryEngine:
         self._reconnect_cleaning_cycle_counter: int | None = None
         self._log_only = False
         self._motor_fault_times: deque[float] = deque()
+
+    @property
+    def recovering(self) -> bool:
+        """Return whether the current transport is being given time to recover."""
+        return self._recovery_lease is not None
+
+    def start_recovery(self, trigger: str, reason: ResetReason = "poll_timeout") -> None:
+        """Hold this session for a bounded recovery window, without extending it."""
+        if self._started_at is None or self._log_only or self.recovering:
+            return
+        self._recovery_lease = self._acquire_lease(ConnectionReason.RECOVERY)
+        self._recovery_started_at = self._monotonic()
+        self._recovery_reason = reason
+        self._reset_requested = True
+        self._recovery_missing = {"0d00", "0701", "1300"}
+        self._recovery_last_request.clear()
+        self.expire_pending_requests()
+        _LOGGER.warning(
+            "%s: recovery hold started trigger=%s deadline=%.0fs retry=%.0fs",
+            self._title, trigger, self.RECOVERY_SECONDS, self.RECOVERY_RETRY_SECONDS,
+        )
+        if self._on_recovery_change is not None:
+            self._on_recovery_change()
+
+    def _end_recovery(self, outcome: str) -> None:
+        if not self.recovering:
+            return
+        lease = self._recovery_lease
+        assert lease is not None and self._recovery_started_at is not None
+        elapsed = self._monotonic() - self._recovery_started_at
+        missing = ",".join(sorted(self._recovery_missing)) or "none"
+        self._recovery_lease = None
+        self._recovery_started_at = None
+        self._recovery_missing.clear()
+        self._recovery_last_request.clear()
+        _LOGGER.info(
+            "%s: recovery hold ended outcome=%s elapsed=%.1fs missing=%s",
+            self._title, outcome, elapsed, missing,
+        )
+        lease.release()
+        if self._on_recovery_change is not None:
+            self._on_recovery_change()
+
+    def _recovery_response(self, opcode: str, *, valid: bool = True) -> None:
+        if not self.recovering:
+            return
+        if valid:
+            self._recovery_missing.discard(opcode)
+        else:
+            self._recovery_missing.add(opcode)
+        if not self._recovery_missing:
+            self._reset_requested = False
+            self._last_snapshot_at = self._monotonic()
+            self._end_recovery("valid telemetry restored")
+
+    @staticmethod
+    def _plausible_battery(battery: BatteryTelemetry) -> bool:
+        # Treat zero SoC as suspect too: hold the link for observation, even
+        # though a genuinely exhausted battery can also report zero.
+        return 8.0 <= battery.voltage_v <= 15.0 and 0 < battery.soc_percent <= 100
 
     @property
     def values(self) -> dict[str, object | None]:
@@ -422,6 +491,7 @@ class TelemetryEngine:
         """Start a fresh normal or debug-log-only telemetry session."""
         from .protocol import DebugEnvelopeDecoder
 
+        self._end_recovery("session replaced")
         self._motor_fault_times.clear()
         self._session_id += 1
         if self._scheduler_task is not None:
@@ -480,6 +550,7 @@ class TelemetryEngine:
             self._cycle_continuity = None
         self._session_id += 1
         self._started_at = None
+        self._end_recovery("transport stopped")
         self._last_battery_log_at = None
         self._last_fallback_at = None
         self._release_request_leases()
@@ -654,6 +725,7 @@ class TelemetryEngine:
                     else max(0.0, self._monotonic() - request[0])
                 )
                 self._accept_system_status(status, response_latency)
+                self._recovery_response("0701", valid=0 < status.reported_soc <= 100)
                 if request is None or request[2] not in {
                     "snapshot",
                     "full_update",
@@ -689,6 +761,23 @@ class TelemetryEngine:
         if self._log_only:
             return
         now = self._monotonic()
+        if self.recovering:
+            assert self._recovery_started_at is not None
+            if now - self._recovery_started_at >= self.RECOVERY_SECONDS:
+                reason = self._recovery_reason
+                self._end_recovery("deadline expired; resetting Bluetooth")
+                self._reset_requested = True
+                self._schedule_reset(reason, immediate=True)
+                return
+            # Retry unanswered reads as well as answered ones, without retaining
+            # stale request leases across retry intervals.
+            for opcode, requests in self._pending.items():
+                for request in tuple(requests):
+                    if now - request[0] >= self.RECOVERY_RETRY_SECONDS:
+                        self._remove_pending_request(opcode, request)
+                        self._release_request_lease(request)
+            await self._request_snapshot()
+            return
         snapshot_requested = False
         if (
             self._last_snapshot_at is None
@@ -785,6 +874,12 @@ class TelemetryEngine:
             session_id is not None and session_id != self._session_id
         ):
             return
+        if self.recovering:
+            now = self._monotonic()
+            previous = self._recovery_last_request.get(opcode)
+            if previous is not None and now - previous < self.RECOVERY_RETRY_SECONDS:
+                return
+            self._recovery_last_request[opcode] = now
         if origin != "direct" and self._pending[opcode]:
             _LOGGER.debug(
                 "%s: coalescing telemetry request %s origin=%s pending=%d",
@@ -815,7 +910,7 @@ class TelemetryEngine:
             )
             if not self._reset_requested:
                 self._reset_requested = True
-                self._schedule_reset("poll_timeout")
+                self._schedule_reset("poll_timeout", immediate=True)
             return
         if opcode == "0701" and self._on_status_request is not None:
             self._on_status_request()
@@ -874,6 +969,7 @@ class TelemetryEngine:
         if self._cycle_continuity is not None:
             self._reconnect_cleaning_cycle_counter = info.cleaning_cycle_counter
             self._reconcile_cycle_continuity()
+        self._recovery_response("1300")
 
     def _release_request_lease(self, request: PendingRequest) -> None:
         owned = self._request_leases.pop(id(request), None)
@@ -921,6 +1017,9 @@ class TelemetryEngine:
         firmware_timestamp_ms: int,
         received_at: datetime,
     ) -> None:
+        if not self._plausible_battery(battery):
+            self.start_recovery("implausible debug battery")
+            self._recovery_response("0d00", valid=False)
         self._debug_generation += 1
         self._last_battery_log_at = self._monotonic()
         self._last_fallback_at = None
@@ -939,7 +1038,7 @@ class TelemetryEngine:
             self._publish(key, value, available=True, source="log", received_at=received_at)
         if self._on_battery_log is not None:
             self._on_battery_log()
-        if not self._log_only:
+        if not self._log_only and not self.recovering:
             if (
                 self._should_refresh_after_battery_log is not None
                 and not self._should_refresh_after_battery_log()
@@ -958,6 +1057,9 @@ class TelemetryEngine:
         if generation != self._debug_generation:
             _LOGGER.debug("Ignoring late 0x000D values superseded by debug telemetry")
             return
+        if not self._plausible_battery(battery):
+            self.start_recovery("implausible battery reply")
+        self._recovery_response("0d00", valid=self._plausible_battery(battery))
         self._publish(SensorKey.BATTERY_VOLTAGE, battery.voltage_v, available=True, source="poll", received_at=received_at)
         self._publish(SensorKey.CONSUMPTION_CURRENT, battery.consumption_current_a, available=True, source="poll", received_at=received_at)
         self._publish(SensorKey.BATTERY_TEMPERATURE, battery.temperature_c, available=True, source="poll", received_at=received_at)
@@ -1159,8 +1261,11 @@ class TelemetryEngine:
         )
         task.add_done_callback(lambda _task: lease.release())
 
-    def _schedule_reset(self, reason: ResetReason) -> None:
+    def _schedule_reset(self, reason: ResetReason, *, immediate: bool = False) -> None:
         """Schedule a reset tied to the current telemetry session."""
+        if not immediate:
+            self.start_recovery(reason, reason)
+            return
         session_id = self._session_id
 
         async def reset_current_session() -> None:

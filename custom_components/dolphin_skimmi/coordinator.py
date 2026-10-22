@@ -155,6 +155,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             should_refresh_after_battery_log=self._should_refresh_after_battery_log,
             on_battery_snapshot=self._handle_battery_snapshot,
             on_status_request=self._schedule_configuration_refresh,
+            on_recovery_change=self._handle_recovery_change,
             on_session_stopped=self._handle_configuration_session_stopped,
             monotonic=self.hass.loop.time,
             title=title,
@@ -308,8 +309,6 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         if self.mode == CONNECTION_MODE_STAY_CONNECTED:
             return "stay_connected"
 
-        if ConnectionReason.TEMPORARY_OVERRIDE in self._connection_manager.reasons:
-            return "temporary"
         if self._connection_manager.manual_held:
             return "manual"
         if ConnectionReason.PICKUP in self._connection_manager.reasons:
@@ -337,6 +336,10 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             )
         ):
             return "manual"
+        if ConnectionReason.RECOVERY in self._connection_manager.reasons:
+            return "recovery"
+        if ConnectionReason.TEMPORARY_OVERRIDE in self._connection_manager.reasons:
+            return "temporary"
         if ConnectionReason.CLEANING in self._connection_manager.reasons:
             return "cleaning"
         if self._stay_connected_override_pending or self.stay_connected_override_active:
@@ -1424,6 +1427,9 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     async def _async_probe_timed_out(self, _now: datetime) -> None:
         """End a snapshot probe that did not produce its required response."""
         self._probe_timeout_cancel = None
+        if self.connected:
+            self.telemetry.start_recovery("snapshot probe timeout")
+            return
         current_task = asyncio.current_task()
         if (
             self._snapshot_disconnect_task is not None
@@ -1460,7 +1466,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
 
     def _should_refresh_after_battery_log(self) -> bool:
         """Avoid starting background reads while an idle session is settling."""
-        if self._shutdown_started:
+        if self._shutdown_started or self.telemetry.recovering:
             return False
         return not (
             self.short_connection_mode
@@ -1468,6 +1474,13 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             and self._snapshot_disconnect_task is not None
             and not self._snapshot_disconnect_task.done()
         )
+
+    @callback
+    def _handle_recovery_change(self) -> None:
+        """Expose recovery ownership and prevent short probe teardown."""
+        if self.telemetry.recovering:
+            self._cancel_probe_timeout()
+        self.async_update_listeners()
 
     @callback
     def _handle_battery_log(self) -> None:

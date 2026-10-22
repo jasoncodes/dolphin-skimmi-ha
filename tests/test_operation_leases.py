@@ -165,7 +165,7 @@ async def test_telemetry_responses_release_only_the_matching_request():
     assert manager.can_disconnect()
 
 
-async def test_telemetry_timeout_releases_response_ownership_and_requests_reset():
+async def test_telemetry_timeout_transfers_response_ownership_to_recovery():
     manager = ConnectionLifecycleManager()
     reset = asyncio.Event()
 
@@ -179,9 +179,12 @@ async def test_telemetry_timeout_releases_response_ownership_and_requests_reset(
     )
     engine.STALE_SECONDS = 0.01
     await engine.session_started()
-    await asyncio.wait_for(reset.wait(), 1)
-    assert manager.can_disconnect()
+    await asyncio.sleep(0.02)
+    assert not reset.is_set()
+    assert manager.reasons == (ConnectionReason.RECOVERY,)
+    assert not manager.can_disconnect()
     await engine.session_stopped()
+    assert manager.can_disconnect()
 
 
 async def test_telemetry_write_cancellation_releases_pending_request():

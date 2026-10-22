@@ -25,6 +25,7 @@ class ConnectionReason(StrEnum):
     ADAPTIVE = "adaptive"
     TEMPORARY_OVERRIDE = "temporary_override"
     RECONNECT_CLEANUP = "reconnect_cleanup"
+    RECOVERY = "recovery"
 
 
 @dataclass(slots=True)

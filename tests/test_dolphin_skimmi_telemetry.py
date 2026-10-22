@@ -654,96 +654,73 @@ def test_device_info_snapshot_publishes_fractional_hours_and_measurement_values(
     asyncio.run(run())
 
 
-def test_engine_reconnects_once_per_missing_log_outage_then_falls_back() -> None:
+def test_missing_log_holds_connection_then_recovers_on_fresh_snapshot() -> None:
     async def run() -> None:
-        clock = FakeClock()
-        sent: list[bytes] = []
-        reset_reasons: list[str] = []
-
-        async def send(frame: bytes) -> None:
-            sent.append(frame)
-
-        async def reset(reason: str) -> None:
-            reset_reasons.append(reason)
-
-        engine = TelemetryEngine(
-            send_frame=send,
-            reset_connection=reset,
-            monotonic=clock,
+        from custom_components.dolphin_skimmi.connection_manager import (
+            ConnectionLifecycleManager,
+            ConnectionReason,
         )
+        clock = FakeClock()
+        resets = []
+        manager = ConnectionLifecycleManager()
+
+        async def send(_frame):
+            pass
+
+        async def reset(reason):
+            resets.append(reason)
+
+        engine = TelemetryEngine(send_frame=send, reset_connection=reset,
+                                 monotonic=clock, acquire_lease=manager.acquire)
         await engine.session_started()
         complete_snapshot(engine)
         clock.value = 60
         await engine.process_deadlines()
-        await asyncio.sleep(0)
-        assert reset_reasons == ["log_timeout"]
-
-        await engine.session_stopped()
-        await engine.session_started()
+        assert engine.recovering
+        assert ConnectionReason.RECOVERY in manager.reasons
+        assert not manager.can_disconnect()
+        assert resets == []
+        await engine.process_deadlines()
         complete_snapshot(engine)
-        assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300",
-            "0d00", "0701", "1300",
-            "0d00", "0701", "1300",
-        ]
-
-        clock.value = 120
-        await engine.process_deadlines()
-        await asyncio.sleep(0)
-        assert reset_reasons == ["log_timeout"]
-        assert [frame[8:10].hex() for frame in sent[-3:]] == [
-            "0d00", "0701", "1300"
-        ]
-
-        engine.handle_debug_notification(None, battery_record(81, 11000))
-        await asyncio.sleep(0)
-        engine.handle_protocol_notification(
-            None,
-            response_frame("0d00", bytes.fromhex("5000af2d 2400 f100 63 00 0000")),
-        )
-        assert engine.values[SensorKey.BATTERY_SOC] == 81
-        assert engine.values[SensorKey.PV_VOLTAGE] == 11.0
-
-        clock.value = 180
-        await engine.process_deadlines()
-        await asyncio.sleep(0)
-        assert reset_reasons == ["log_timeout", "log_timeout"]
+        assert not engine.recovering
+        assert manager.can_disconnect()
+        assert resets == []
         await engine.session_stopped()
 
     asyncio.run(run())
 
 
-def test_engine_resets_when_snapshot_responses_remain_stale() -> None:
+def test_recovery_deadline_resets_once_and_releases_lease() -> None:
     async def run() -> None:
-        clock = FakeClock()
-        reset_reasons: list[str] = []
-
-        async def send(_frame: bytes) -> None:
-            return
-
-        async def reset(reason: str) -> None:
-            reset_reasons.append(reason)
-
-        engine = TelemetryEngine(
-            send_frame=send,
-            reset_connection=reset,
-            monotonic=clock,
+        from custom_components.dolphin_skimmi.connection_manager import (
+            ConnectionLifecycleManager,
         )
+        clock = FakeClock()
+        resets = []
+        manager = ConnectionLifecycleManager()
+
+        async def send(_frame):
+            pass
+
+        async def reset(reason):
+            resets.append(reason)
+
+        engine = TelemetryEngine(send_frame=send, reset_connection=reset,
+                                 monotonic=clock, acquire_lease=manager.acquire)
         await engine.session_started()
-        clock.value = 60
+        engine.start_recovery("test timeout")
+        clock.value = 299
+        engine.start_recovery("repeated fault")
+        await engine.process_deadlines()
+        assert resets == []
+        assert engine.recovering
+        clock.value = 300
         await engine.process_deadlines()
         await asyncio.sleep(0)
-
+        assert resets == ["poll_timeout"]
+        assert not engine.recovering
         await engine.session_stopped()
-        await engine.session_started()
-        clock.value = 120
-        await engine.process_deadlines()
-        clock.value = 180
-        await engine.process_deadlines()
-        await asyncio.sleep(0)
-
-        assert reset_reasons == ["log_timeout", "poll_timeout"]
-        await engine.session_stopped()
+        assert manager.can_disconnect()
 
     asyncio.run(run())
 
@@ -1103,93 +1080,36 @@ def test_unsolicited_status_publishes_but_battery_and_invalid_frames_do_not() ->
     asyncio.run(run())
 
 
-def test_fallback_repeats_each_minute_and_debug_cancels_the_deadline() -> None:
+def test_recovery_retries_at_most_every_30_seconds_despite_debug_logs() -> None:
     async def run() -> None:
         clock = FakeClock()
-        sent: list[bytes] = []
-        reset_reasons: list[str] = []
+        sent = []
 
-        async def send(frame: bytes) -> None:
+        async def send(frame):
             sent.append(frame)
 
-        async def reset(reason: str) -> None:
-            reset_reasons.append(reason)
+        async def reset(_reason):
+            raise AssertionError("unexpected reset")
 
-        engine = TelemetryEngine(
-            send_frame=send,
-            reset_connection=reset,
-            monotonic=clock,
-        )
+        engine = TelemetryEngine(send_frame=send, reset_connection=reset, monotonic=clock)
         await engine.session_started()
-        complete_snapshot(engine)
-        clock.value = 60
+        engine.start_recovery("test")
+        sent.clear()
         await engine.process_deadlines()
-        await asyncio.sleep(0)
-        assert reset_reasons == ["log_timeout"]
-
+        assert len(sent) == 3
+        for second in range(1, 30):
+            clock.value = second
+            engine.handle_debug_notification(None, battery_record(80))
+            await engine.request_snapshot()
+            await engine.process_deadlines()
+            await asyncio.sleep(0)
+        assert len(sent) == 3
+        clock.value = 30
+        await engine.process_deadlines()
+        assert len(sent) == 6
+        assert all(len(requests) == 1 for requests in engine._pending.values())
         await engine.session_stopped()
-        await engine.session_started()
-        complete_snapshot(engine)
-        engine.handle_protocol_notification(
-            None,
-            response_frame(
-                "0d00", bytes.fromhex("5000af2d 2400 f100 63 00 0000")
-            ),
-        )
-        engine.handle_protocol_notification(None, status_response())
-        engine.handle_protocol_notification(None, response_frame("1300", bytes([0x50]) + bytes(39)))
-        sent.clear()
-        clock.value = 120
-        await engine.process_deadlines()
-        assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300"
-        ]
-        assert engine.availability[SensorKey.PV_VOLTAGE]
-        assert engine.values[SensorKey.PV_VOLTAGE] is None
-        engine.handle_protocol_notification(
-            None,
-            response_frame(
-                "0d00", bytes.fromhex("5000af2d 2400 f100 63 00 0000")
-            ),
-        )
-        engine.handle_protocol_notification(None, status_response())
-        engine.handle_protocol_notification(None, response_frame("1300", bytes([0x50]) + bytes(39)))
-
-        sent.clear()
-        clock.value = 180
-        await engine.process_deadlines()
-        assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300"
-        ]
-        engine.handle_protocol_notification(
-            None,
-            response_frame(
-                "0d00", bytes.fromhex("5000af2d 2400 f100 63 00 0000")
-            ),
-        )
-        engine.handle_protocol_notification(None, status_response())
-        engine.handle_protocol_notification(None, response_frame("1300", bytes([0x50]) + bytes(39)))
-        engine.handle_protocol_notification(
-            None,
-            response_frame(
-                "1300",
-                bytes.fromhex(
-                    "5008534b494d4d493031000000000000000000000000"
-                    "1500140001004a0100a4002a0065000b0000"
-                ),
-            ),
-        )
-        engine.handle_debug_notification(None, battery_record(80))
-        await asyncio.sleep(0)
-        sent.clear()
-        clock.value = 239
-        await engine.process_deadlines()
-        assert sent == []
-        clock.value = 240
-        await engine.process_deadlines()
-        await asyncio.sleep(0)
-        assert reset_reasons == ["log_timeout", "log_timeout"]
-        await engine.session_stopped()
+        assert not engine.recovering
 
     asyncio.run(run())
 
@@ -1242,7 +1162,7 @@ def test_stale_poll_marks_each_affected_family_unavailable_and_resets_once() -> 
         await engine.process_deadlines()
         await asyncio.sleep(0)
 
-        assert reset_reasons == ["poll_timeout"]
+        assert reset_reasons == []
         for key in (
             SensorKey.BATTERY_VOLTAGE,
             SensorKey.CONSUMPTION_CURRENT,
@@ -1259,7 +1179,7 @@ def test_stale_poll_marks_each_affected_family_unavailable_and_resets_once() -> 
         assert engine.availability[SensorKey.PV_VOLTAGE]
         assert engine.availability[SensorKey.CHARGE_CURRENT]
 
-        clock.value = 240
+        clock.value = 420
         await engine.process_deadlines()
         await asyncio.sleep(0)
         assert reset_reasons == ["poll_timeout"]
@@ -1533,5 +1453,39 @@ def test_motor_fault_count_initializes_expires_and_resets(log_only: bool) -> Non
         await engine.session_started(log_only=log_only)
         assert engine.values[SensorKey.MOTOR_FAULT_RATE] == 0
         await engine.session_stopped()
+
+    asyncio.run(run())
+
+
+def test_zero_battery_holds_link_until_all_three_fresh_families_recover() -> None:
+    async def run() -> None:
+        from custom_components.dolphin_skimmi.connection_manager import (
+            ConnectionLifecycleManager,
+        )
+        clock = FakeClock()
+        manager = ConnectionLifecycleManager()
+
+        async def send(_frame):
+            pass
+
+        async def reset(_reason):
+            raise AssertionError("unexpected reset")
+
+        engine = TelemetryEngine(send_frame=send, reset_connection=reset,
+                                 monotonic=clock, acquire_lease=manager.acquire)
+        await engine.session_started()
+        engine.handle_protocol_notification(None, response_frame("0d00", bytes.fromhex("500000000000000000000000")))
+        assert engine.recovering
+        assert not manager.can_disconnect()
+        await engine.process_deadlines()
+        engine.handle_protocol_notification(None, status_response(soc=0))
+        engine.handle_protocol_notification(None, response_frame("1300", bytes([0x50]) + bytes(39)))
+        engine.handle_protocol_notification(None, response_frame("0d00", bytes.fromhex("5000af2d2400f10063000000")))
+        assert engine.recovering  # A good battery reply cannot excuse bad status.
+        engine.handle_protocol_notification(None, status_response())
+        await asyncio.sleep(0)
+        assert not engine.recovering
+        await engine.session_stopped()
+        assert manager.can_disconnect()
 
     asyncio.run(run())

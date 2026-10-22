@@ -1509,7 +1509,7 @@ async def test_without_scheduled_full_update_does_not_preserve_uptime(
     await coordinator.async_shutdown()
 
 
-async def test_failed_startup_full_update_retries_on_full_update_interval(
+async def test_failed_startup_full_update_holds_connection_for_recovery(
     hass: HomeAssistant,
 ) -> None:
     coordinator = make_coordinator(
@@ -1530,10 +1530,16 @@ async def test_failed_startup_full_update_retries_on_full_update_interval(
     coordinator._cancel_probe_timeout()
     await coordinator._async_probe_timed_out(coordinator.telemetry._wall_clock())
 
-    assert not coordinator.connected
+    assert coordinator.connected
+    assert coordinator.telemetry.recovering
+    assert coordinator.connection_reason == "recovery"
+    with coordinator._connection_manager.acquire(ConnectionReason.CONFIG):
+        assert coordinator.connection_reason == "recovery"
+    with coordinator._connection_manager.acquire(ConnectionReason.CONTROL_PENDING):
+        assert coordinator.connection_reason == "manual"
     assert coordinator._next_full_update_at == next_full_update_at
     assert not coordinator._full_update_sample_is_due()
-    assert coordinator._poll_interval_cancel is not None
+    assert not coordinator._connection_manager.can_disconnect()
     await coordinator.async_shutdown()
 
 
@@ -1780,7 +1786,9 @@ async def test_temporary_connect_takes_lease_on_existing_connection(
         ConnectionReason.TEMPORARY_OVERRIDE in coordinator._connection_manager.reasons
     )
     assert reason in coordinator._connection_manager.reasons
-    assert hass.states.get("sensor.skimmi01_connection_reason").state == "temporary"
+    assert hass.states.get("sensor.skimmi01_connection_reason").state == (
+        "manual" if reason == ConnectionReason.MANUAL else "temporary"
+    )
     assert hass.states.get("button.skimmi01_temporary_connect").state == "unavailable"
     with pytest.raises(HomeAssistantError):
         await coordinator.async_stay_connected_override()

@@ -72,7 +72,16 @@ is cleared if the connection drops or Temporary disconnect is pressed.
 Connection status reports the current BLE transport state. Connection reason
 reports the highest-priority connection assertion, including `stay_connected`,
 `manual` (including pickup), `temporary`, `full_update`, `quick_update`, `cleaning`,
-`charged`, `charging`, `charging_full_update`, `config`, `poll`, `reconnect`, or `none`.
+`recovery`, `charged`, `charging`, `charging_full_update`, `config`, `poll`, `reconnect`, or `none`.
+
+Missing telemetry replies, snapshot timeouts, zero SoC, or implausible battery
+voltage start a five-minute recovery hold on the existing connection. Recovery
+retries battery, status, and device-information reads every 30 seconds while
+retaining debug notifications. Fresh valid replies from all three end recovery
+early. Otherwise Bluetooth resets at the fixed deadline. Repeated faults do
+not extend the hold. Manual control takes display priority over recovery, and
+motor ACK safety timeouts still act immediately. The CLI shares this telemetry
+recovery policy.
 
 The polling interval defaults to one minute and must be at least one minute.
 A separate full-update interval defaults to 30 minutes. When due, a
