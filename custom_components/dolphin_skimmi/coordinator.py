@@ -64,6 +64,7 @@ from .telemetry import (
     DISCONNECTED_SNAPSHOT_SENSOR_KEYS,
     BatteryTelemetry,
     DebugLogMessage,
+    DeviceInfoTelemetry,
     ResetReason,
     SensorKey,
     SensorUpdate,
@@ -152,6 +153,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             on_debug_message=self._handle_debug_message,
             on_system_status=self._handle_system_status,
             on_battery_log=self._handle_battery_log,
+            on_device_info=self._handle_cycle_poll_counter,
             should_refresh_after_battery_log=self._should_refresh_after_battery_log,
             on_battery_snapshot=self._handle_battery_snapshot,
             on_status_request=self._schedule_configuration_refresh,
@@ -204,8 +206,10 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._adaptive_charging_hold = False
         self._control_hold = False
         self._adaptive_low_charge_samples = 0
-        self._last_snapshot_idle_at: datetime | None = None
-        self._snapshot_active_observed = False
+        self._previous_cycle_poll: tuple[SystemStatus, int, datetime] | None = None
+        self._completed_cycle_poll: tuple[SystemStatus, int, datetime] | None = None
+        self._cycle_poll_status: tuple[SystemStatus, datetime] | None = None
+        self._cycle_poll_counter: int | None = None
         self._snapshot_connecting = False
         self._snapshot_requested_at: float | None = None
         self._last_disconnected_at: float | None = None
@@ -798,6 +802,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             return
         self._cancel_reconnect_retry()
         if self.short_connection_mode:
+            self._begin_cycle_poll()
             self._probe_ready = False
             self._snapshot_connecting = True
             if self._snapshot_requested_at is None:
@@ -951,6 +956,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._client = client
         self._log_connection_leases()
         self._snapshot_waiting_for_full_update = sample_full_update
+        self._cycle_poll_status = None
+        self._cycle_poll_counter = None
         self._snapshot_status_received = False
         self._snapshot_battery_received = False
         self._adaptive_charge_log_received = False
@@ -1407,6 +1414,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
                     "%s: snapshot probe skipped; no known advertisement",
                     self.title,
                 )
+                self._completed_cycle_poll = None
                 self._schedule_poll_interval()
                 return
             _LOGGER.warning(
@@ -1455,6 +1463,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         if not self.short_connection_mode or not self.connected:
             return
         self._snapshot_battery_received = True
+        self._complete_cycle_poll()
         self._quick_update_pending = False
         if response_latency is not None:
             _LOGGER.debug(
@@ -1496,6 +1505,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             self._snapshot_battery_received = True
         sampled_waiting_full_update = self._snapshot_waiting_for_full_update
         self._snapshot_waiting_for_full_update = False
+        self._complete_cycle_poll()
         if not self.holds_automatic_activity:
             if sampled_waiting_full_update:
                 self._evaluate_snapshot_connection()
@@ -2170,11 +2180,6 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self.control.accept_system_status(status)
         self._sync_connection_leases()
         self._record_scheduled_state_freshness()
-        first_observed_active = (
-            self.short_connection_mode
-            and not self._snapshot_active_observed
-            and status.operating_mode == "cleaning"
-        )
         self._system_status_updated.set()
         if self.short_connection_mode:
             self._snapshot_status_received = True
@@ -2185,20 +2190,54 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
                     self.title,
                     response_latency,
                 )
-            if first_observed_active and self._last_snapshot_idle_at is not None:
-                estimated_start = (
-                    self._last_snapshot_idle_at
-                    + (received_at - self._last_snapshot_idle_at) / 2
-                )
-                self.telemetry.seed_estimated_cycle_completion(status, estimated_start)
-            if status.operating_state == "idle":
-                self._last_snapshot_idle_at = received_at
-                self._snapshot_active_observed = False
-            elif status.operating_mode == "cleaning":
-                self._snapshot_active_observed = True
+            self._cycle_poll_status = (status, received_at)
+            self._complete_cycle_poll()
         self._evaluate_snapshot_connection()
         self._sync_connection_leases()
         self.async_update_listeners()
+
+    def _begin_cycle_poll(self) -> None:
+        """Advance attempts, including failures, independently of poll duration."""
+        self._previous_cycle_poll = self._completed_cycle_poll
+        self._completed_cycle_poll = None
+        self._cycle_poll_status = None
+        self._cycle_poll_counter = None
+        self._snapshot_battery_received = False
+        self._snapshot_status_received = False
+
+    @callback
+    def _handle_cycle_poll_counter(self, info: DeviceInfoTelemetry) -> None:
+        """Use a fresh counter reply from this poll, regardless of reply order."""
+        if self.short_connection_mode:
+            self._cycle_poll_counter = info.cleaning_cycle_counter
+            self._complete_cycle_poll()
+
+    def _complete_cycle_poll(self) -> None:
+        """Infer a start only across two consecutive complete poll attempts."""
+        if (
+            not self.short_connection_mode
+            or self._completed_cycle_poll is not None
+            or self._cycle_poll_status is None
+            or self._cycle_poll_counter is None
+            or not self._snapshot_battery_received
+            or self._snapshot_waiting_for_full_update
+        ):
+            return
+        status, received_at = self._cycle_poll_status
+        counter = self._cycle_poll_counter
+        self._completed_cycle_poll = (status, counter, received_at)
+        previous = self._previous_cycle_poll
+        if previous is None:
+            return
+        previous_status, previous_counter, previous_at = previous
+        if (
+            previous_status.operating_mode == "idle"
+            and status.operating_mode == "cleaning"
+            and status.cleaning_program == "eco"
+            and counter == previous_counter + 1
+        ):
+            midpoint = previous_at + (received_at - previous_at) / 2
+            self.telemetry.seed_estimated_cycle_completion(status, midpoint)
 
     async def _async_reset_control_transport(
         self, reason: str = "control_ack_timeout"

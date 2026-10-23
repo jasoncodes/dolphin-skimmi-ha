@@ -10,7 +10,11 @@ Operating mode presents `idle`, `cleaning`, `manual`, or `pickup` for frontend
 use. The cleaning program sensor reports only automatic programs and retains
 the last automatic program while the robot is under manual or pickup control.
 
-Only Eco provides an estimated completion time.
+Only Eco provides an estimated completion time. In polling modes, a
+missed Eco start is estimated at the
+midpoint between consecutive successful idle and cleaning polls, provided the
+cleaning cycle counter increases by exactly one. Either poll can include a full
+update. A failed poll breaks the pair.
 
 ## Manual control and pickup
 

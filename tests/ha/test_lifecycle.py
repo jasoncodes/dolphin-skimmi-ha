@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -40,7 +41,11 @@ from custom_components.dolphin_skimmi.protocol import (
     crc_trailer,
     encode_debug_record,
 )
-from custom_components.dolphin_skimmi.telemetry import SensorKey, SystemStatus
+from custom_components.dolphin_skimmi.telemetry import (
+    DeviceInfoTelemetry,
+    SensorKey,
+    SystemStatus,
+)
 
 ADDRESS = "02:11:22:33:44:77"
 TITLE = "SKIMMI01"
@@ -3226,3 +3231,97 @@ async def test_settle_deadline_does_not_shorten_protocol_quiet(hass: HomeAssista
         assert await coordinator._async_wait_for_snapshot_settle()
     assert hass.loop.time() - started >= 0.04
     await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize(
+    "first_full,second_full",
+    [(False, False), (False, True), (True, False), (True, True)],
+)
+@pytest.mark.parametrize("counter_first", [False, True])
+async def test_poll_cycle_midpoint_accepts_quick_and_full_polls(
+    hass: HomeAssistant, first_full: bool, second_full: bool, counter_first: bool
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_POLLING)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    start = datetime(2026, 10, 23, tzinfo=UTC)
+    # Full sessions can take much longer than a quick poll. Success and attempt
+    # adjacency, rather than elapsed time or LAST_QUICK_UPDATE, qualify the pair.
+    for index, full in enumerate((first_full, second_full)):
+        coordinator._begin_cycle_poll()
+        coordinator._snapshot_waiting_for_full_update = full
+        current = start + timedelta(minutes=index * 4)
+        status = SystemStatus(7 if index == 0 else 2, 0, 45, 0, 0x11, 0, 70)
+        info = DeviceInfoTelemetry(1, 0, 100 + index, 4)
+        with (
+            patch.object(coordinator.telemetry, "_wall_clock", return_value=current),
+            patch.object(coordinator, "_evaluate_snapshot_connection"),
+        ):
+            if counter_first:
+                coordinator.telemetry._accept_device_info(info)
+            coordinator._handle_system_status(status)
+            if not counter_first:
+                coordinator.telemetry._accept_device_info(info)
+            assert coordinator._completed_cycle_poll is None
+            coordinator._snapshot_battery_received = True
+            coordinator._complete_cycle_poll()
+            if full:
+                assert coordinator._completed_cycle_poll is None
+                coordinator._snapshot_waiting_for_full_update = False
+                coordinator._complete_cycle_poll()
+        assert coordinator._completed_cycle_poll is not None
+    assert coordinator.telemetry.values[SensorKey.CYCLE_COMPLETION_TIME] == (
+        start + timedelta(minutes=47)
+    )
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "counter,failed,program",
+    [(100, False, 0x11), (102, False, 0x11), (101, True, 0x11), (101, False, 0x20)],
+)
+async def test_poll_cycle_midpoint_rejects_unqualified_pair(
+    hass: HomeAssistant, counter: int, failed: bool, program: int
+) -> None:
+    entry = make_entry(mode=CONNECTION_MODE_POLLING)
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    start = datetime(2026, 10, 23, tzinfo=UTC)
+    for index in range(2):
+        if index == 1 and failed:
+            coordinator._probe_ready = True
+            with (
+                patch.object(
+                    coordinator,
+                    "_async_ensure_connected",
+                    side_effect=BleakError("failed poll"),
+                ),
+                patch.object(coordinator, "_schedule_poll_interval"),
+                pytest.raises(BleakError, match="failed poll"),
+            ):
+                await coordinator._async_poll_device(Mock())
+        coordinator._begin_cycle_poll()
+        coordinator._snapshot_battery_received = True
+        coordinator._snapshot_waiting_for_full_update = False
+        with (
+            patch.object(
+                coordinator.telemetry,
+                "_wall_clock",
+                return_value=start + timedelta(minutes=index),
+            ),
+            patch.object(coordinator, "_evaluate_snapshot_connection"),
+        ):
+            coordinator._handle_system_status(
+                SystemStatus(7 if index == 0 else 2, 0, 45, 0, program, 0, 70)
+            )
+            coordinator.telemetry._accept_device_info(
+                DeviceInfoTelemetry(1, 0, 100 if index == 0 else counter, 4)
+            )
+    assert coordinator.telemetry.values[SensorKey.CYCLE_COMPLETION_TIME] is None
+    await hass.config_entries.async_unload(entry.entry_id)

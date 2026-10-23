@@ -332,6 +332,7 @@ class TelemetryEngine:
         on_debug_message: Callable[[DebugLogMessage], None] | None = None,
         on_system_status: Callable[[SystemStatus, float | None], None] | None = None,
         on_battery_log: Callable[[], None] | None = None,
+        on_device_info: Callable[[DeviceInfoTelemetry], None] | None = None,
         on_battery_snapshot: (
             Callable[[BatteryTelemetry, float | None], None] | None
         ) = None,
@@ -350,6 +351,7 @@ class TelemetryEngine:
         self._on_sensor_update = on_sensor_update
         self._on_debug_message = on_debug_message
         self._on_system_status = on_system_status
+        self._on_device_info = on_device_info
         self._on_battery_log = on_battery_log
         self._should_refresh_after_battery_log = should_refresh_after_battery_log
         self._on_battery_snapshot = on_battery_snapshot
@@ -970,6 +972,8 @@ class TelemetryEngine:
             self._reconnect_cleaning_cycle_counter = info.cleaning_cycle_counter
             self._reconcile_cycle_continuity()
         self._recovery_response("1300")
+        if self._on_device_info is not None:
+            self._on_device_info(info)
 
     def _release_request_lease(self, request: PendingRequest) -> None:
         owned = self._request_leases.pop(id(request), None)
@@ -1215,7 +1219,7 @@ class TelemetryEngine:
     def seed_estimated_cycle_completion(
         self, status: SystemStatus, started_at: datetime
     ) -> None:
-        """Publish a midpoint ETA when polling missed the start edge."""
+        """Publish a midpoint ETA after a qualified polling start edge."""
         if status.cleaning_program != "eco" or status.cycle_duration_minutes <= 0:
             return
         received_at = self._wall_clock()
