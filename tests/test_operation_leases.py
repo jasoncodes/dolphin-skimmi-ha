@@ -448,3 +448,56 @@ async def test_manual_acks_refresh_shared_heartbeat_and_exit_stops_repeats(monke
     assert engine._manual_stream_task is None
     engine._cancel_manual_idle_exit()
     engine.manual.clear()
+
+
+async def test_poll_reads_wait_for_matching_response_but_controls_bypass():
+    sent = []
+
+    async def send(frame):
+        sent.append(frame)
+
+    writer = SerializedFrameWriter(send, serialize_reads=True)
+    await writer.write(build_frame("0d00"))
+    next_read = asyncio.create_task(writer.write(build_frame("0701")))
+    await asyncio.sleep(0)
+    assert len(sent) == 1
+    await writer.write(build_frame("0901", bytes(4)))
+    assert len(sent) == 2
+    # An unrelated or malformed response must not unlock the next read.
+    frames, _ = parse_frames(response("0701", b"bad"))
+    writer.accept_protocol_frame(frames[0])
+    await asyncio.sleep(0)
+    assert not next_read.done()
+    frames, _ = parse_frames(response("0d00", bytes.fromhex("5000af2d2400f10063000000")))
+    writer.accept_protocol_frame(frames[0])
+    await next_read
+    assert sent[-1] == build_frame("0701")
+    writer.reset()
+
+
+async def test_read_timeout_advances_queue_and_reset_rejects_queued_reads():
+    writer = SerializedFrameWriter(noop, serialize_reads=True)
+    writer.READ_TIMEOUT_SECONDS = 0.01
+    await writer.write(build_frame("0d00"))
+    await asyncio.wait_for(writer.write(build_frame("1300")), 1)
+    queued = asyncio.create_task(writer.write(build_frame("0701")))
+    await asyncio.sleep(0)
+    writer.reset()
+    with pytest.raises(ConnectionError):
+        await queued
+
+
+async def test_configuration_read_requires_matching_group_and_parameter():
+    from custom_components.dolphin_skimmi.protocol import build_configuration_read_body
+    writer = SerializedFrameWriter(noop, serialize_reads=True)
+    await writer.write(build_frame("0202", build_configuration_read_body(0x15, 1)))
+    queued = asyncio.create_task(writer.write(build_frame("1300")))
+    await asyncio.sleep(0)
+    frames, _ = parse_frames(response("0202", bytes.fromhex("50150202b0040000")))
+    writer.accept_protocol_frame(frames[0])
+    await asyncio.sleep(0)
+    assert not queued.done()
+    frames, _ = parse_frames(response("0202", bytes.fromhex("50150102b0040000")))
+    writer.accept_protocol_frame(frames[0])
+    await queued
+    writer.reset()
