@@ -746,6 +746,23 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
                 "%s: scheduled telemetry recovered after a successful status refresh",
                 self.title,
             )
+            if (
+                self.connected
+                and not self.telemetry.availability[SensorKey.DEVICE_UPTIME]
+                and not self._snapshot_waiting_for_full_update
+                and not self._full_update_pending
+            ):
+                # Status and battery reads cannot restore uptime/PV telemetry.
+                # Keep this recovered session for one rich debug-log sample,
+                # irrespective of when the next periodic sample was due.
+                self._full_update_pending = True
+                self._snapshot_waiting_for_full_update = True
+                self._schedule_next_full_update_sample()
+                self._schedule_probe_timeout(FULL_UPDATE_TIMEOUT_SECONDS)
+                _LOGGER.info(
+                    "%s: requesting one full update after telemetry recovery",
+                    self.title,
+                )
 
     @callback
     def _async_expire_scheduled_state(self, _now: datetime) -> None:

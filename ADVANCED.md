@@ -88,6 +88,10 @@ motor ACK safety timeouts still act immediately. The CLI shares this telemetry
 recovery policy.
 
 The polling interval defaults to one minute and must be at least one minute.
+After stale scheduled telemetry recovers, the integration requests one full
+update regardless of the periodic deadline, reusing any full update already
+underway or received in that connection. This restores uptime and other
+debug-log telemetry that ordinary status and battery reads cannot provide.
 A separate full-update interval defaults to 30 minutes. When due, a
 scheduled snapshot waits up to 30 seconds for the richer battery telemetry.
 Setting this interval to zero disables these extended samples. Last full

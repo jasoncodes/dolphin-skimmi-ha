@@ -3325,3 +3325,49 @@ async def test_poll_cycle_midpoint_rejects_unqualified_pair(
             )
     assert coordinator.telemetry.values[SensorKey.CYCLE_COMPLETION_TIME] is None
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("already_sampling", [False, True])
+@pytest.mark.parametrize("mode", [CONNECTION_MODE_ADAPTIVE, CONNECTION_MODE_POLLING])
+async def test_recovered_status_requests_one_full_update_before_periodic_deadline(
+    hass: HomeAssistant, already_sampling: bool, mode: str,
+) -> None:
+    coordinator = make_coordinator(
+        hass, mode=mode, full_update_interval=30,
+    )
+    coordinator._client = FakeClient()
+    coordinator._scheduled_state_seen = True
+    coordinator._scheduled_state_fresh = False
+    coordinator._next_full_update_at = hass.loop.time() + 1800
+    # An older log in the same connection does not excuse stale uptime.
+    coordinator._adaptive_charge_log_received = True
+    coordinator._snapshot_waiting_for_full_update = already_sampling
+    with patch.object(coordinator, "_schedule_probe_timeout") as schedule:
+        coordinator._record_scheduled_state_freshness()
+        coordinator._record_scheduled_state_freshness()
+        assert coordinator._snapshot_waiting_for_full_update
+        if already_sampling:
+            schedule.assert_not_called()
+        else:
+            schedule.assert_called_once_with(30.0)
+            assert coordinator._full_update_pending
+    await coordinator.async_shutdown()
+
+
+async def test_recovered_status_reuses_full_log_already_received(
+    hass: HomeAssistant,
+) -> None:
+    coordinator = make_coordinator(hass, mode=CONNECTION_MODE_ADAPTIVE)
+    coordinator._client = FakeClient()
+    coordinator._scheduled_state_seen = True
+    coordinator._scheduled_state_fresh = False
+    coordinator._adaptive_charge_log_received = True
+    coordinator.telemetry._publish(
+        SensorKey.DEVICE_UPTIME, 123.0, available=True, source="log",
+        received_at=coordinator.telemetry._wall_clock(),
+    )
+    with patch.object(coordinator, "_schedule_probe_timeout") as schedule:
+        coordinator._record_scheduled_state_freshness()
+        schedule.assert_not_called()
+        assert not coordinator._full_update_pending
+    await coordinator.async_shutdown()
