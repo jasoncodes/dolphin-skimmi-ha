@@ -2173,6 +2173,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             EVENT_DEBUG_MESSAGE,
             {
                 "device_id": device.id if device is not None else None,
+                "address": self.address,
                 "severity": {"I": "info", "W": "warning", "E": "error"}[
                     record.severity
                 ],

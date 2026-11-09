@@ -60,6 +60,7 @@ async def async_setup_entry(
         [
             Platform.BINARY_SENSOR,
             Platform.BUTTON,
+            Platform.EVENT,
             Platform.NUMBER,
             Platform.SENSOR,
             Platform.VACUUM,
@@ -105,6 +106,7 @@ async def async_unload_entry(
         [
             Platform.BINARY_SENSOR,
             Platform.BUTTON,
+            Platform.EVENT,
             Platform.NUMBER,
             Platform.SENSOR,
             Platform.VACUUM,

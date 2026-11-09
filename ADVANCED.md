@@ -117,7 +117,7 @@ live state becomes unavailable until a successful refresh restores it.
 Each checksum-valid structured firmware debug message received during an
 active BLE session fires a `dolphin_skimmi_debug_message` Home Assistant event.
 Event data contains `device_id` (the Home Assistant device shared by the
-vacuum, buttons, and sensors),
+vacuum, buttons, and sensors), `address` (the configured Bluetooth address),
 `severity`
 (`info`, `warning`, or `error`), `firmware_timestamp_ms` (the firmware counter, not a
 calendar timestamp), `facility`, and `message`. Repeated messages each fire

@@ -90,6 +90,7 @@ async def test_firmware_debug_events(hass: HomeAssistant) -> None:
     assert len(events) == len(records)
     assert events[0].data == {
         "device_id": vacuum.device_id,
+        "address": ADDRESS,
         "severity": "warning",
         "firmware_timestamp_ms": 123,
         "facility": "Scan",
