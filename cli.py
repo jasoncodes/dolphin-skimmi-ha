@@ -333,7 +333,8 @@ class SkimmiSession:
         self._protocol_buffer = bytearray()
         self.connection_manager = ConnectionLifecycleManager()
         self._frame_writer = SerializedFrameWriter(
-            self._write_raw_frame, acquire_lease=self.connection_manager.acquire
+            self._write_raw_frame, acquire_lease=self.connection_manager.acquire,
+            serialize_reads=True,
         )
         self.telemetry = TelemetryEngine(
             send_frame=self._frame_writer.write,
@@ -422,6 +423,7 @@ class SkimmiSession:
     def notify_transport_lost(self) -> None:
         """Invalidate the same transport-bound requests as the integration."""
         self.connection_manager.notify_transport_lost()
+        self._frame_writer.reset()
         self.control.notify_transport_lost()
         self.configuration.fail_pending(ConnectionError("Skimmi transport lost"))
         self.telemetry.expire_pending_requests()
@@ -490,6 +492,7 @@ class SkimmiSession:
         frames, remaining = parse_frames(bytes(self._protocol_buffer))
         self._protocol_buffer = bytearray(remaining)
         for frame in frames:
+            self._frame_writer.accept_protocol_frame(frame)
             self.control.accept_protocol_frame(frame)
             self.configuration.accept_protocol_frame(frame)
         self.telemetry.handle_protocol_notification(sender, data)
@@ -532,7 +535,10 @@ class SkimmiSession:
         self.configuration.fail_pending(
             ControlShutdown("Skimmi CLI session is shutting down")
         )
-        await self.control.async_shutdown()
+        try:
+            await self.control.async_shutdown()
+        finally:
+            self._frame_writer.reset()
 
     def _print_config_result(self, sample: ConfigurationPollResult) -> None:
         """Render one structured configuration result."""

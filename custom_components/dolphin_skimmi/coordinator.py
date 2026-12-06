@@ -129,7 +129,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._system_status_updated = asyncio.Event()
         self._control_protocol_buffer = bytearray()
         self._frame_writer = SerializedFrameWriter(
-            self._async_write_frame, acquire_lease=self._connection_manager.acquire
+            self._async_write_frame, acquire_lease=self._connection_manager.acquire,
+            serialize_reads=True,
         )
         self._configuration_session = ConfigurationRequestSession(
             send_frame=self._frame_writer.write,
@@ -580,7 +581,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         task.add_done_callback(lambda _task: lease.release())
 
     async def _async_refresh_configuration(self, generation: int) -> None:
-        """Pipeline all three reads and publish each successful response."""
+        """Read configuration sequentially and publish each successful response."""
         async with self._configuration_lock:
             if generation != self._configuration_generation:
                 return
@@ -589,7 +590,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
                     (setting.group, setting.parameter)
                     for setting in CONFIGURATION_SETTINGS
                 ],
-                timeout=5.0,
+                timeout=10.0,
                 max_in_flight=3,
             )
             if generation != self._configuration_generation:
@@ -615,6 +616,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     ) -> None:
         """Drop pending transactions and follow telemetry snapshot retention."""
         self._configuration_generation += 1
+        self._frame_writer.reset()
         refresh_tasks = tuple(self._configuration_refresh_tasks)
         self._configuration_session.fail_pending(
             ConnectionError("Skimmi Bluetooth configuration session stopped")
@@ -1873,6 +1875,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         frames, remaining = parse_frames(bytes(self._control_protocol_buffer))
         self._control_protocol_buffer = bytearray(remaining)
         for frame in frames:
+            self._frame_writer.accept_protocol_frame(frame)
             self._configuration_session.accept_protocol_frame(frame)
             self.control.accept_protocol_frame(frame)
         self.telemetry.handle_protocol_notification(sender, data)

@@ -45,9 +45,8 @@ Telemetry requests keep handles in the pending-request registry, releasing the
 matching handle when a valid response is consumed. Queued snapshots and battery
 requests reserve ownership before task creation. Requests expire at the existing
 stale-response deadline (120 seconds), or at the enclosing short-session probe
-deadline (normally 10 seconds, 30 seconds for a full update). Response batching
-is preserved: sending the next opcode does not require the previous response,
-but the outstanding operation continues to own the connection. Background
+deadline (normally 10 seconds, 30 seconds for a full update). The shared read queue advances after a matching
+reply or a ten-second timeout. Control and safety writes bypass that wait. Background
 snapshots coalesce requests for an opcode that is already awaiting a reply,
 so fresh snapshots cannot keep replacing an unanswered read with another hold.
 

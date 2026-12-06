@@ -88,6 +88,11 @@ motor ACK safety timeouts still act immediately. The CLI shares this telemetry
 recovery policy.
 
 The polling interval defaults to one minute and must be at least one minute.
+Telemetry and configuration reads share a queue. Only one read
+is sent at a time, advancing on a matching reply or a ten-second timeout.
+Manual motor commands and stop/release writes bypass this read wait. Both the
+integration and CLI use this policy, and debug logs include each read's latency
+and completion outcome.
 After stale scheduled telemetry recovers, the integration requests one full
 update regardless of the periodic deadline, reusing any full update already
 underway or received in that connection. This restores uptime and other

@@ -548,7 +548,7 @@ def test_no_debug_run_still_subscribes_to_both_telemetry_characteristics(
     assert asyncio.run(cli.run(args)) == 0
     assert client.notifications == [LOG_NOTIFY_CHAR, PROTOCOL_NOTIFY_CHAR]
     assert [frame[8:10].hex() for frame in client.writes] == [
-        "0d00", "0701", "1300"
+        "1300", "0701", "0d00"
     ]
 
 

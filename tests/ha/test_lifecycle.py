@@ -279,7 +279,7 @@ def make_coordinator(
         "homeassistant.components.bluetooth.update_coordinator.async_address_present",
         return_value=False,
     ):
-        return DolphinSkimmiCoordinator(
+        coordinator = DolphinSkimmiCoordinator(
             hass,
             address=ADDRESS,
             title=TITLE,
@@ -287,6 +287,10 @@ def make_coordinator(
             poll_interval_minutes=poll_interval,
             full_update_interval_minutes=full_update_interval,
         )
+        # Presentation fixtures inject replies directly, without a live device
+        # responding to each write. Transport sequencing has its own tests.
+        coordinator._frame_writer._serialize_reads = False
+        return coordinator
 
 
 async def setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -303,6 +307,7 @@ async def setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
+    entry.runtime_data._frame_writer._serialize_reads = False
     # Most lifecycle tests drive status notifications directly and do not
     # model config read responses. Dedicated configuration tests re-enable it.
     entry.runtime_data.telemetry._on_status_request = None
@@ -658,9 +663,9 @@ async def test_connection_modes_subscribe_and_request_fast_snapshot(
     expected = {PROTOCOL_NOTIFY_CHAR, LOG_NOTIFY_CHAR}
     assert set(client.notify_callbacks) == expected
     assert [frame[8:10].hex() for frame in client.writes[:3]] == [
-        "0d00",
-        "0701",
         "1300",
+        "0701",
+        "0d00",
     ]
     assert {parse_write(frame)[1] for frame in client.writes[3:]} == {
         "15010400",
@@ -695,9 +700,9 @@ async def test_disconnected_connection_setup_is_shared(
 
     assert establish.await_count == 1
     assert [frame[8:10].hex() for frame in client.writes[:3]] == [
-        "0d00",
-        "0701",
         "1300",
+        "0701",
+        "0d00",
     ]
     assert {parse_write(frame)[1] for frame in client.writes[3:]} == {
         "15010400",
@@ -3370,4 +3375,41 @@ async def test_recovered_status_reuses_full_log_already_received(
         coordinator._record_scheduled_state_freshness()
         schedule.assert_not_called()
         assert not coordinator._full_update_pending
+    await coordinator.async_shutdown()
+
+
+async def test_real_poll_writer_serializes_all_six_reads(hass: HomeAssistant) -> None:
+    coordinator = make_coordinator(hass, mode=CONNECTION_MODE_ON_DEMAND, full_update_interval=0)
+    coordinator._frame_writer._serialize_reads = True
+    client = FakeClient()
+    events = []
+
+    async def write(_uuid, raw, *, response):
+        from custom_components.dolphin_skimmi.protocol import parse_frames
+        frame = parse_frames(raw)[0][0]
+        client.writes.append(raw)
+        events.append(("write", frame.opcode))
+        if frame.opcode == "0d00":
+            reply = battery_response()
+        elif frame.opcode == "0701":
+            reply = status_response()
+        elif frame.opcode == "1300":
+            reply = response_frame("1300", bytes.fromhex(
+                "5008534b494d4d493031000000000000000000000000"
+                "1500140001004a0100a4002a0065000b0000"))
+        elif frame.opcode == "0202":
+            reply = response_frame("0202", bytes((0x50, frame.body[0], frame.body[1], 2, 0xB0, 4, 0, 0)))
+        else:
+            return
+        events.append(("reply", frame.opcode))
+        coordinator._handle_protocol_notification(None, reply)
+
+    client.write_gatt_char = write
+    with patch("custom_components.dolphin_skimmi.coordinator.establish_connection", new=AsyncMock(return_value=client)):
+        await coordinator._async_ensure_connected(SimpleNamespace(device=object()))
+    await hass.async_block_till_done()
+    assert [kind for kind, _ in events] == ["write", "reply"] * 6
+    assert [opcode for kind, opcode in events if kind == "write"] == [
+        "1300", "0701", "0d00", "0202", "0202", "0202",
+    ]
     await coordinator.async_shutdown()

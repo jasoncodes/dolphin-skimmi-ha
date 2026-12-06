@@ -485,7 +485,7 @@ def test_engine_correlates_battery_logs_and_status() -> None:
         )
         await asyncio.sleep(0)
         assert [frame[8:10].hex() for frame in sent[-3:]] == [
-            "0d00", "0701", "1300"
+            "1300", "0701", "0d00"
         ]
         assert engine.values[SensorKey.DEVICE_UPTIME] == 41.251
 
@@ -581,7 +581,7 @@ def test_engine_requests_snapshot_on_session_start() -> None:
         engine = TelemetryEngine(send_frame=send, reset_connection=reset)
         await engine.session_started()
         assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300"
+            "1300", "0701", "0d00"
         ]
         await engine.session_stopped()
 
@@ -611,7 +611,7 @@ def test_engine_refreshes_full_snapshot_each_minute_while_session_continues() ->
         clock.value = 60
         await engine.process_deadlines()
         assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300"
+            "1300", "0701", "0d00"
         ]
         await engine.session_stopped()
 
@@ -802,7 +802,7 @@ def test_engine_strictly_rejects_non_battery_debug_records(payload: bytes) -> No
         engine.handle_debug_notification(None, encode_debug_record(payload))
         await asyncio.sleep(0)
         assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300"
+            "1300", "0701", "0d00"
         ]
         assert not any(value for key, value in engine.availability.items() if key != SensorKey.MOTOR_FAULT_RATE)
         await engine.session_stopped()
@@ -851,7 +851,7 @@ def test_every_battery_record_publishes_values_uptime_and_requests_status() -> N
         assert engine.values[SensorKey.PV_VOLTAGE] == 12.0
         assert engine.values[SensorKey.LAST_FULL_UPDATE] == received_at
         assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300",
+            "1300", "0701", "0d00",
         ]
         await engine.session_stopped()
 
@@ -896,7 +896,7 @@ def test_battery_log_refreshes_polling_only_sensor_families() -> None:
         await asyncio.sleep(0)
 
         assert [frame[8:10].hex() for frame in sent] == [
-            "0d00", "0701", "1300"
+            "1300", "0701", "0d00"
         ]
 
         engine.handle_protocol_notification(

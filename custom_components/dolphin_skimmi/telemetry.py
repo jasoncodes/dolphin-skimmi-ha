@@ -221,7 +221,7 @@ ResetReason = Literal["log_timeout", "poll_timeout"]
 RequestOrigin = Literal["snapshot", "full_update", "status_event", "direct"]
 PendingRequest = tuple[float, int, RequestOrigin]
 
-_SNAPSHOT_OPCODES = ("0d00", "0701", "1300")
+_SNAPSHOT_OPCODES = ("1300", "0701", "0d00")
 
 
 @dataclass(frozen=True)
@@ -869,25 +869,25 @@ class TelemetryEngine:
         session_id: int | None = None,
         *,
         origin: RequestOrigin = "direct",
-    ) -> None:
+    ) -> bool:
         from .protocol import build_frame
 
         if self._started_at is None or self._log_only or (
             session_id is not None and session_id != self._session_id
         ):
-            return
+            return False
         if self.recovering:
             now = self._monotonic()
             previous = self._recovery_last_request.get(opcode)
             if previous is not None and now - previous < self.RECOVERY_RETRY_SECONDS:
-                return
+                return False
             self._recovery_last_request[opcode] = now
         if origin != "direct" and self._pending[opcode]:
             _LOGGER.debug(
                 "%s: coalescing telemetry request %s origin=%s pending=%d",
                 self._title, opcode, origin, len(self._pending[opcode]),
             )
-            return
+            return False
         generation = self._debug_generation
         request = (self._monotonic(), generation, origin)
         lease = self._acquire_lease(ConnectionReason.TELEMETRY)
@@ -913,9 +913,10 @@ class TelemetryEngine:
             if not self._reset_requested:
                 self._reset_requested = True
                 self._schedule_reset("poll_timeout", immediate=True)
-            return
-        if opcode == "0701" and self._on_status_request is not None:
+            return False
+        if opcode == "0701" and origin == "direct" and self._on_status_request is not None:
             self._on_status_request()
+        return True
 
     async def request(self, opcode: str) -> None:
         """Send a tracked telemetry request."""
@@ -937,8 +938,16 @@ class TelemetryEngine:
         """Request every protocol response that makes up a telemetry snapshot."""
         if update_snapshot_clock:
             self._last_snapshot_at = self._monotonic()
+        if session_id is None:
+            session_id = self._session_id
+        status_sent = False
         for opcode in _SNAPSHOT_OPCODES:
-            await self._request(opcode, session_id, origin=origin)
+            sent = await self._request(opcode, session_id, origin=origin)
+            if opcode == "0701":
+                status_sent = sent
+        # Keep configuration reads behind all three snapshot writes.
+        if status_sent and session_id == self._session_id and self._on_status_request:
+            self._on_status_request()
 
     def _schedule_snapshot(self, *, origin: RequestOrigin) -> None:
         """Schedule the shared snapshot request plan from a callback."""
