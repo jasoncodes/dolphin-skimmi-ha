@@ -30,7 +30,7 @@ class DolphinSkimmiEntity(PassiveBluetoothCoordinatorEntity[DolphinSkimmiCoordin
             name=entry.title,
             manufacturer="Maytronics",
             model="Dolphin Skimmi",
-            connections={(dr.CONNECTION_BLUETOOTH, coordinator.address)},
+            connections={(dr.CONNECTION_BLUETOOTH, coordinator.configured_address)},
         )
 
     @property

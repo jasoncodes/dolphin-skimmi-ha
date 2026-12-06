@@ -87,6 +87,13 @@ reports the highest-priority connection assertion, including `stay_connected`,
 `recovery`, `charged`, `charging`, `charging_full_update`, `post_charge`,
 `post_activity`, `config`, `poll`, `reconnect`, or `none`.
 
+If the robot changes its Bluetooth address, the integration rediscovers it by
+its configured name and Skimmi advertisement signature. When the saved address
+is missing, it allows 30 seconds for discovery before requesting a bounded
+active scan through Home Assistant. Failed discovery retries at most every five
+minutes. This also collects identity fields missing from passive advertisements
+when an ESPHome proxy uses Auto scanning mode.
+
 Missing telemetry replies, snapshot timeouts, zero SoC, or implausible battery
 voltage start a five-minute recovery hold on the existing connection. Recovery
 retries battery, status, and device-information reads every 30 seconds while

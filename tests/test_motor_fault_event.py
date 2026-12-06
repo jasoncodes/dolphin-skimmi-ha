@@ -7,13 +7,16 @@ from custom_components.dolphin_skimmi.event import DolphinSkimmiMotorFaultEvent
 
 
 def test_motor_fault_event_filters_and_preserves_repeated_faults() -> None:
-    coordinator = SimpleNamespace(address="AA:BB:CC:DD:EE:FF")
+    coordinator = SimpleNamespace(
+        configured_address="AA:BB:CC:DD:EE:FF",
+        address="AA:BB:CC:DD:EE:01",
+    )
     entry = SimpleNamespace(runtime_data=coordinator, entry_id="test", title="Skimmi")
     entity = DolphinSkimmiMotorFaultEvent(entry)
     entity._trigger_event = Mock()
     entity.async_write_ha_state = Mock()
     data = {
-        "address": coordinator.address,
+        "address": coordinator.configured_address,
         "facility": "Detection",
         "message": "Motor fault motor index 0 with fault 7",
         "firmware_timestamp_ms": 1234,

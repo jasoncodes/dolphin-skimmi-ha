@@ -4,7 +4,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from .const import ADVERTISEMENT_TYPE, MANUFACTURER_ID
+from .const import ADVERTISEMENT_TYPE, MANUFACTURER_ID, NUS_SERVICE_UUID
 from .telemetry import (
     BatteryTelemetry,
     DebugLogMessage,
@@ -385,6 +385,15 @@ def is_skimmi_manufacturer_data(manufacturer_data: dict[int, bytes]) -> bool:
     """Return whether manufacturer data has the observed Skimmi signature."""
     data = manufacturer_data.get(MANUFACTURER_ID)
     return data is not None and data.startswith(bytes((ADVERTISEMENT_TYPE,)))
+
+
+def is_skimmi_advertisement(
+    manufacturer_data: dict[int, bytes], service_uuids: list[str]
+) -> bool:
+    """Match the Skimmi manufacturer signature and UART service."""
+    return is_skimmi_manufacturer_data(manufacturer_data) and any(
+        uuid.lower() == NUS_SERVICE_UUID for uuid in service_uuids
+    )
 
 
 def decode_debug_notification(data: bytes | bytearray) -> str:

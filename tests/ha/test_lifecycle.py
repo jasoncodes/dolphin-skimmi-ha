@@ -27,6 +27,8 @@ from custom_components.dolphin_skimmi.const import (
     DOMAIN,
     EVENT_DEBUG_MESSAGE,
     LOG_NOTIFY_CHAR,
+    MANUFACTURER_ID,
+    NUS_SERVICE_UUID,
     PROTOCOL_NOTIFY_CHAR,
     STAY_CONNECTED_OVERRIDE_SECONDS,
 )
@@ -602,6 +604,170 @@ async def test_scanner_history_sampling_is_independent_of_poll_interval(
 
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_scanner_history_recovers_rotated_address(
+    hass: HomeAssistant, ambiguous: bool
+) -> None:
+    entry = make_entry()
+    manager_path = "homeassistant.components.bluetooth.update_coordinator."
+    bluetooth_path = "custom_components.dolphin_skimmi.coordinator.bluetooth."
+    new_address = "02:11:22:33:44:88"
+    info = SimpleNamespace(
+        address=new_address,
+        name=TITLE,
+        time=hass.loop.time(),
+        rssi=-71,
+        manufacturer_data={MANUFACTURER_ID: b"\x64\x14"},
+        service_uuids=[NUS_SERVICE_UUID],
+    )
+    advertisements = [info]
+    if ambiguous:
+        advertisements.append(
+            SimpleNamespace(**(vars(info) | {"address": "02:11:22:33:44:99"}))
+        )
+    original_cancel = Mock()
+    new_cancel = Mock()
+
+    def register_callback(_hass, callback, matcher, *_args, **_kwargs):
+        if matcher["address"] == new_address:
+            callback(info, None)
+            return new_cancel
+        return original_cancel
+
+    with (
+        patch(manager_path + "async_address_present", return_value=False),
+        patch(
+            manager_path + "async_register_callback",
+            side_effect=register_callback,
+        ) as register,
+        patch(manager_path + "async_track_unavailable", side_effect=lambda *_: Mock()),
+        patch(bluetooth_path + "async_last_service_info", return_value=None),
+        patch(
+            bluetooth_path + "async_discovered_service_info", return_value=[]
+        ) as discovered,
+    ):
+        await setup_entry(hass, entry)
+        coordinator = entry.runtime_data
+        discovered.return_value = advertisements
+        coordinator._advertisement_history_sample_cancel()
+        with patch.object(coordinator._debounced_poll, "async_schedule_call") as poll:
+            coordinator._async_sample_advertisement_history()
+            if ambiguous:
+                assert coordinator.address == ADDRESS
+                assert register.call_count == 1
+                original_cancel.assert_not_called()
+            else:
+                assert coordinator.address == new_address
+                assert coordinator.configured_address == ADDRESS
+                assert coordinator._last_service_info is info
+                assert register.call_args.args[2]["address"] == new_address
+                original_cancel.assert_called_once_with()
+                poll.assert_called_once_with()
+                assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == "-71"
+
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    (original_cancel if ambiguous else new_cancel).assert_called_once_with()
+
+
+async def test_missing_address_requests_bounded_scan_and_recovers(
+    hass: HomeAssistant,
+) -> None:
+    coordinator = make_coordinator(hass, mode=CONNECTION_MODE_ADAPTIVE)
+    coordinator._advertised_name = TITLE
+    bluetooth_path = "custom_components.dolphin_skimmi.coordinator.bluetooth."
+    scan_started = asyncio.Event()
+    scan_finished = asyncio.Event()
+
+    async def scan(_hass):
+        scan_started.set()
+        await scan_finished.wait()
+
+    with (
+        patch(bluetooth_path + "async_last_service_info", return_value=None),
+        patch.object(coordinator, "_async_follow_advertised_name") as recover,
+        patch(bluetooth_path + "async_request_active_scan", side_effect=scan) as request,
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.async_call_later",
+            return_value=Mock(),
+        ),
+    ):
+        recover.return_value = None
+        coordinator._async_sample_advertisement_history()
+        request.assert_not_called()  # Allow the initial passive discovery window.
+        coordinator._address_recovery_scan_after = hass.loop.time()
+        coordinator._snapshot_connecting = True
+        coordinator._async_sample_advertisement_history()
+        await scan_started.wait()
+        coordinator._async_sample_advertisement_history()
+        assert request.call_count == 1  # A running sweep cannot overlap another.
+        recover.reset_mock()
+        scan_finished.set()
+        await coordinator._address_recovery_scan_task
+        recover.assert_called_once_with()
+        coordinator._snapshot_connecting = False
+        coordinator._async_sample_advertisement_history()
+        assert request.call_count == 1  # Failed discovery respects the cooldown.
+        coordinator._address_recovery_scan_after = hass.loop.time()
+        coordinator._async_sample_advertisement_history()
+        await coordinator._address_recovery_scan_task
+        assert request.call_count == 2
+        await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize("reason", ["fresh", "connected", "unnamed"])
+async def test_address_recovery_scan_skips_fresh_connected_or_unnamed_device(
+    hass: HomeAssistant, reason: str
+) -> None:
+    coordinator = make_coordinator(hass, mode=CONNECTION_MODE_ADAPTIVE)
+    coordinator._advertised_name = None if reason == "unnamed" else TITLE
+    coordinator._address_recovery_scan_after = hass.loop.time()
+    if reason == "connected":
+        coordinator._client = SimpleNamespace(is_connected=True)
+    with (
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.bluetooth.async_last_service_info",
+            return_value=SimpleNamespace(rssi=-70, time=hass.loop.time())
+            if reason == "fresh" else None,
+        ),
+        patch.object(coordinator, "_async_follow_advertised_name", return_value=None),
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.bluetooth.async_request_active_scan",
+        ) as request,
+    ):
+        coordinator._async_sample_advertisement_history()
+        assert coordinator._address_recovery_scan_task is None
+        request.assert_not_called()
+        coordinator._client = None
+        await coordinator.async_shutdown()
+
+
+async def test_address_recovery_scan_cancelled_on_shutdown(hass: HomeAssistant) -> None:
+    coordinator = make_coordinator(hass, mode=CONNECTION_MODE_ADAPTIVE)
+    coordinator._advertised_name = TITLE
+    coordinator._address_recovery_scan_after = hass.loop.time()
+    started = asyncio.Event()
+
+    async def scan(_hass):
+        started.set()
+        await asyncio.Event().wait()
+
+    with (
+        patch(
+            "custom_components.dolphin_skimmi.coordinator.bluetooth.async_request_active_scan",
+            side_effect=scan,
+        ),
+        patch.object(coordinator, "_async_follow_advertised_name") as recover,
+    ):
+        coordinator._async_schedule_address_recovery_scan()
+        await started.wait()
+        task = coordinator._address_recovery_scan_task
+        await coordinator.async_shutdown()
+        assert task.cancelled()
+        assert coordinator._address_recovery_scan_task is None
+        recover.assert_not_called()
 
 
 def battery_response() -> bytes:

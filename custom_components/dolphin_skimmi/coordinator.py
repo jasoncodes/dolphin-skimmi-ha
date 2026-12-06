@@ -57,6 +57,7 @@ from .control import (
 )
 from .protocol import (
     format_protocol_frame,
+    is_skimmi_advertisement,
     parse_frames,
 )
 from .request_session import ConfigurationRequestSession
@@ -85,6 +86,7 @@ CONNECTION_LEASE_LOG_INTERVAL_SECONDS = 10.0
 SNAPSHOT_MIN_DWELL_SECONDS = 5.0
 SNAPSHOT_PROTOCOL_QUIET_SECONDS = 5.0
 MIN_DISCONNECTED_SECONDS = 5.0
+ADDRESS_RECOVERY_SCAN_COOLDOWN_SECONDS = 300.0
 SNAPSHOT_SETTLE_TIMEOUT_SECONDS = 10.0
 
 
@@ -97,6 +99,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         *,
         address: str,
         title: str,
+        advertised_name: str | None = None,
         mode: str = CONNECTION_MODE_ADAPTIVE,
         poll_interval_minutes: int = DEFAULT_POLL_INTERVAL_MINUTES,
         full_update_interval_minutes: int = DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
@@ -113,6 +116,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             connectable=True,
         )
         self.title = title
+        self.configured_address = address
+        self._advertised_name = advertised_name if advertised_name != address else None
         self.mode = mode
         self._client: BleakClient | None = None
         self._notify_subscriptions: dict[int, set[str]] = {}
@@ -235,6 +240,10 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._advertisement_rssi_time: float | None = None
         self._advertisement_rssi_stale_cancel: Callable[[], None] | None = None
         self._advertisement_history_sample_cancel: Callable[[], None] | None = None
+        self._address_recovery_scan_task: asyncio.Task[None] | None = None
+        self._address_recovery_scan_after = (
+            hass.loop.time() + ADVERTISEMENT_HISTORY_SAMPLE_SECONDS
+        )
 
     @property
     def connected(self) -> bool:
@@ -797,25 +806,99 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
 
     @callback
     def _async_start(self) -> None:
-        """Start Bluetooth callbacks and independent scanner-history sampling."""
+        """Start Bluetooth callbacks and scanner-history sampling."""
         super()._async_start()
         self._async_sample_advertisement_history()
 
     @callback
     def _async_sample_advertisement_history(self, _now: datetime | None = None) -> None:
-        """Consume newer scanner history without opening a robot connection."""
+        """Read scanner history and recover the subscription after an address change."""
         self._advertisement_history_sample_cancel = None
+        if self.hass.is_stopping or self._shutdown_started:
+            return
         service_info = bluetooth.async_last_service_info(
             self.hass, self.address, connectable=True
         )
+        if service_info is None or (
+            self.hass.loop.time() - service_info.time > RECONNECT_RETRY_SECONDS
+        ):
+            service_info = self._async_follow_advertised_name() or service_info
+            if service_info is None or (
+                self.hass.loop.time() - service_info.time > RECONNECT_RETRY_SECONDS
+            ):
+                self._async_schedule_address_recovery_scan()
         if service_info is not None:
             self._record_advertisement_rssi(service_info, source="scanner_history")
-        if not self.hass.is_stopping:
-            self._advertisement_history_sample_cancel = async_call_later(
-                self.hass,
-                ADVERTISEMENT_HISTORY_SAMPLE_SECONDS,
-                self._async_sample_advertisement_history,
-            )
+        self._advertisement_history_sample_cancel = async_call_later(
+            self.hass,
+            ADVERTISEMENT_HISTORY_SAMPLE_SECONDS,
+            self._async_sample_advertisement_history,
+        )
+
+    @callback
+    def _async_schedule_address_recovery_scan(self) -> None:
+        """Obtain scan-response identity fields when the saved address is missing."""
+        if (
+            not self._advertised_name
+            or self.connected
+            or self._address_recovery_scan_task is not None
+            or self.hass.loop.time() < self._address_recovery_scan_after
+        ):
+            return
+        self._address_recovery_scan_after = (
+            self.hass.loop.time() + ADDRESS_RECOVERY_SCAN_COOLDOWN_SECONDS
+        )
+        _LOGGER.debug("%s: requesting active scan to recover missing address", self.title)
+        self._address_recovery_scan_task = self.hass.async_create_background_task(
+            self._async_scan_for_rotated_address(),
+            f"{self.title} address recovery scan",
+        )
+
+    async def _async_scan_for_rotated_address(self) -> None:
+        """Let HA bound the active sweep, then retry identity-based recovery."""
+        try:
+            await bluetooth.async_request_active_scan(self.hass)
+            if not self.hass.is_stopping and not self._shutdown_started:
+                self._async_follow_advertised_name()
+        except Exception:
+            _LOGGER.exception("%s: address recovery scan failed", self.title)
+        finally:
+            self._address_recovery_scan_task = None
+
+    @callback
+    def _async_follow_advertised_name(self) -> bluetooth.BluetoothServiceInfoBleak | None:
+        """Move the address-specific Bluetooth callbacks to the robot's new address."""
+        if (
+            not self._advertised_name
+            or self.connected
+            or self._connection_manager.connecting
+            or self._snapshot_connecting
+        ):
+            return None
+        fresh_since = self.hass.loop.time() - RECONNECT_RETRY_SECONDS
+        matches = [
+            info
+            for info in bluetooth.async_discovered_service_info(self.hass, connectable=True)
+            if info.name == self._advertised_name
+            and info.time >= fresh_since
+            and is_skimmi_advertisement(info.manufacturer_data, info.service_uuids)
+        ]
+        if len(matches) != 1 or matches[0].address == self.address:
+            return None
+
+        service_info = matches[0]
+        _LOGGER.info(
+            "%s: Bluetooth address changed from %s to %s",
+            self.title,
+            self.address,
+            service_info.address,
+        )
+        super()._async_stop()
+        self.address = service_info.address
+        self._last_service_info = service_info
+        self._last_poll = None
+        super()._async_start()
+        return service_info
 
     @callback
     def _async_stop(self) -> None:
@@ -1442,6 +1525,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             service_info is None
             or self.hass.loop.time() - service_info.time > RECONNECT_RETRY_SECONDS
         ):
+            # A connection attempt must not suppress discovery of a new address.
+            self._async_schedule_address_recovery_scan()
             if service_info is None:
                 service_info = self._last_service_info
             if service_info is None:
@@ -2192,13 +2277,13 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     def _handle_debug_message(self, record: DebugLogMessage) -> None:
         """Expose received firmware messages for user-defined automations."""
         device = dr.async_get(self.hass).async_get_device(
-            connections={(dr.CONNECTION_BLUETOOTH, self.address)}
+            connections={(dr.CONNECTION_BLUETOOTH, self.configured_address)}
         )
         self.hass.bus.async_fire(
             EVENT_DEBUG_MESSAGE,
             {
                 "device_id": device.id if device is not None else None,
-                "address": self.address,
+                "address": self.configured_address,
                 "severity": {"I": "info", "W": "warning", "E": "error"}[
                     record.severity
                 ],
@@ -2460,6 +2545,10 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._pickup_pending = False
         self._poll_pending = False
         self._async_stop()
+        if self._address_recovery_scan_task is not None:
+            self._address_recovery_scan_task.cancel()
+            await asyncio.gather(self._address_recovery_scan_task, return_exceptions=True)
+            self._address_recovery_scan_task = None
         if self._snapshot_disconnect_task is not None:
             self._snapshot_disconnect_task.cancel()
             await asyncio.gather(self._snapshot_disconnect_task, return_exceptions=True)

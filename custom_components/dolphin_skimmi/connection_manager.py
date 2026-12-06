@@ -69,6 +69,11 @@ class ConnectionLifecycleManager:
         self._open.set()
 
     @property
+    def connecting(self) -> bool:
+        """Return whether a shared connection setup is in progress."""
+        return self._connect_task is not None and not self._connect_task.done()
+
+    @property
     def session_id(self) -> int:
         """Return the current shared setup session identifier."""
         return self._session_id

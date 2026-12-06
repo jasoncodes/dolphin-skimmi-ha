@@ -38,7 +38,7 @@ class DolphinSkimmiMotorFaultEvent(DolphinSkimmiEntity, EventEntity):
 
     @callback
     def _handle_message(self, event: Event) -> None:
-        if event.data.get("address") != self.coordinator.address:
+        if event.data.get("address") != self.coordinator.configured_address:
             return
         if event.data.get("facility") != "Detection":
             return

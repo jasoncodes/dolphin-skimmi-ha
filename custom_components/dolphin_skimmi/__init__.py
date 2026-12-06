@@ -42,6 +42,7 @@ async def async_setup_entry(
         hass,
         address=entry.data[CONF_ADDRESS],
         title=entry.title,
+        advertised_name=entry.unique_id,
         mode=entry.options.get(
             CONF_CONNECTION_MODE, CONNECTION_MODE_ADAPTIVE
         ),

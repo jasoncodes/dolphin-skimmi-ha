@@ -31,9 +31,8 @@ from .const import (
     DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
     DISPLAY_NAME,
     DOMAIN,
-    NUS_SERVICE_UUID,
 )
-from .protocol import is_skimmi_manufacturer_data
+from .protocol import is_skimmi_advertisement
 
 
 class DolphinSkimmiConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -162,8 +161,8 @@ class DolphinSkimmiOptionsFlow(OptionsFlow):
 
 def _is_skimmi(discovery_info: BluetoothServiceInfoBleak) -> bool:
     """Return whether a discovery record looks like a Skimmi."""
-    return is_skimmi_manufacturer_data(discovery_info.manufacturer_data) and (
-        NUS_SERVICE_UUID in {uuid.lower() for uuid in discovery_info.service_uuids}
+    return is_skimmi_advertisement(
+        discovery_info.manufacturer_data, discovery_info.service_uuids
     )
 
 
