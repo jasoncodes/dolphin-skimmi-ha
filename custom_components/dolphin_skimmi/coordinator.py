@@ -40,6 +40,7 @@ from .const import (
     CONNECTION_MODE_STAY_CONNECTED,
     DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
     DEFAULT_POLL_INTERVAL_MINUTES,
+    DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
     EVENT_DEBUG_MESSAGE,
     FULL_UPDATE_TIMEOUT_SECONDS,
     LOG_NOTIFY_CHAR,
@@ -99,6 +100,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         mode: str = CONNECTION_MODE_ADAPTIVE,
         poll_interval_minutes: int = DEFAULT_POLL_INTERVAL_MINUTES,
         full_update_interval_minutes: int = DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
+        post_activity_hold_minutes: int = DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -188,6 +190,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._scheduled_state_seen = False
         self._scheduled_state_stale_cancel: Callable[[], None] | None = None
         self._current_samples_this_connection: set[str] = set()
+        self._post_activity_hold_seconds = max(0, post_activity_hold_minutes) * 60.0
         self.full_update_interval_seconds = max(0, full_update_interval_minutes) * 60.0
         self._next_full_update_at = (
             self.hass.loop.time()
@@ -207,6 +210,10 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._adaptive_charging_hold = False
         self._control_hold = False
         self._adaptive_low_charge_samples = 0
+        self._post_charge_hold_until: float | None = None
+        self._activity_seen = False
+        self._post_activity_lease: ConnectionLease | None = None
+        self._post_activity_cancel: Callable[[], None] | None = None
         self._previous_cycle_poll: tuple[SystemStatus, int, datetime] | None = None
         self._completed_cycle_poll: tuple[SystemStatus, int, datetime] | None = None
         self._cycle_poll_status: tuple[SystemStatus, datetime] | None = None
@@ -362,6 +369,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         ):
             if status.operating_mode == "cleaning":
                 return "cleaning"
+            if self._post_charge_hold_until is not None:
+                return "post_charge"
             if status.charge_source != "not_charging":
                 if not self._adaptive_charge_log_received:
                     return "charging_full_update"
@@ -375,6 +384,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
                 ):
                     return "charging"
 
+        if self._post_activity_lease is not None:
+            return "post_activity"
         if self._poll_pending:
             return "poll"
         if ConnectionReason.CONFIG in self._connection_manager.reasons:
@@ -615,6 +626,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self, preserve_snapshot_values: bool
     ) -> None:
         """Drop pending transactions and follow telemetry snapshot retention."""
+        self._activity_seen = False
+        self._clear_post_activity_hold()
         self._configuration_generation += 1
         self._frame_writer.reset()
         refresh_tasks = tuple(self._configuration_refresh_tasks)
@@ -983,6 +996,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._adaptive_holding = False
         self._adaptive_charging_hold = False
         self._adaptive_low_charge_samples = 0
+        self._post_charge_hold_until = None
         self._snapshot_connected_at = self.hass.loop.time()
         self._last_protocol_activity_at = None
         self._current_samples_this_connection.clear()
@@ -1121,6 +1135,8 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._temporary_disconnect_until = (
             self.hass.loop.time() + TEMPORARY_DISCONNECT_SECONDS
         )
+        self._activity_seen = False
+        self._clear_post_activity_hold()
         if self._temporary_disconnect_cancel is not None:
             self._temporary_disconnect_cancel()
         self._temporary_disconnect_cancel = async_call_later(
@@ -1546,6 +1562,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             self._adaptive_holding = True
             self._adaptive_charging_hold = True
             self._adaptive_low_charge_samples = 0
+            self._post_charge_hold_until = None
             self._sync_connection_leases()
             self._cancel_probe_timeout()
             self.async_update_listeners()
@@ -1555,6 +1572,17 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
                 self._adaptive_low_charge_samples += 1
                 if self._adaptive_low_charge_samples < ADAPTIVE_CHARGE_RELEASE_SAMPLES:
                     return
+                if self._post_activity_hold_seconds:
+                    now = self.hass.loop.time()
+                    if self._post_charge_hold_until is None:
+                        self._post_charge_hold_until = now + self._post_activity_hold_seconds
+                        _LOGGER.info("%s: holding connection after charging tapered off", self.title)
+                        self.async_update_listeners()
+                    if now < self._post_charge_hold_until:
+                        return
+                    self._post_charge_hold_until = None
+                    _LOGGER.info("%s: post-charge connection hold complete", self.title)
+                self._adaptive_charging_hold = False
             if self._snapshot_battery_received:
                 self._adaptive_holding = False
                 self._sync_connection_leases()
@@ -1617,10 +1645,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
                     "idle charge current below threshold"
                 )
             return
-        if (
-            self._adaptive_charging_hold
-            and self._adaptive_low_charge_samples < ADAPTIVE_CHARGE_RELEASE_SAMPLES
-        ):
+        if self._adaptive_charging_hold:
             return
         if self._snapshot_battery_received:
             if self._snapshot_waiting_for_full_update:
@@ -2198,6 +2223,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self, status: SystemStatus, response_latency: float | None = None
     ) -> None:
         """Forward status to control, then update HASS connection policy."""
+        self._track_post_activity_hold(status)
         self.control.accept_system_status(status)
         self._sync_connection_leases()
         self._record_scheduled_state_freshness()
@@ -2216,6 +2242,46 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self._evaluate_snapshot_connection()
         self._sync_connection_leases()
         self.async_update_listeners()
+
+    @callback
+    def _track_post_activity_hold(self, status: SystemStatus) -> None:
+        """Hold this link once after observed robot activity returns to idle."""
+        if (
+            not self.short_connection_mode
+            or not self.connected
+            or self._shutdown_started
+            or self._temporary_disconnect_until is not None
+        ):
+            return
+        if status.operating_mode in {"manual", "pickup", "cleaning"}:
+            self._activity_seen = True
+            self._clear_post_activity_hold()
+        elif status.operating_mode == "idle" and self._activity_seen:
+            self._activity_seen = False
+            if not self._post_activity_hold_seconds:
+                return
+            self._post_activity_lease = self._connection_manager.acquire(
+                ConnectionReason.POST_ACTIVITY
+            )
+            self._post_activity_cancel = async_call_later(
+                self.hass, self._post_activity_hold_seconds, self._expire_post_activity_hold
+            )
+            _LOGGER.info("%s: holding connection after activity ended", self.title)
+
+    @callback
+    def _expire_post_activity_hold(self, _now: datetime) -> None:
+        self._post_activity_cancel = None
+        self._clear_post_activity_hold()
+        _LOGGER.info("%s: post-activity connection hold complete", self.title)
+
+    @callback
+    def _clear_post_activity_hold(self) -> None:
+        if self._post_activity_cancel is not None:
+            self._post_activity_cancel()
+            self._post_activity_cancel = None
+        if self._post_activity_lease is not None:
+            self._post_activity_lease.release()
+            self._post_activity_lease = None
 
     def _begin_cycle_poll(self) -> None:
         """Advance attempts, including failures, independently of poll duration."""

@@ -18,10 +18,12 @@ from custom_components.dolphin_skimmi.const import (
     CONF_FULL_UPDATE_INTERVAL_MINUTES,
     CONF_LOG_SAMPLE_INTERVAL_MINUTES,
     CONF_POLL_INTERVAL_MINUTES,
+    CONF_POST_ACTIVITY_HOLD_MINUTES,
     CONNECTION_MODE_ADAPTIVE,
     CONNECTION_MODE_STAY_CONNECTED,
     DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
     DEFAULT_POLL_INTERVAL_MINUTES,
+    DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
     DOMAIN,
     MANUFACTURER_ID,
     NUS_SERVICE_UUID,
@@ -91,6 +93,7 @@ def test_options_flow_defaults_to_adaptive_and_saves_options() -> None:
             CONF_CONNECTION_MODE: CONNECTION_MODE_ADAPTIVE,
             CONF_POLL_INTERVAL_MINUTES: DEFAULT_POLL_INTERVAL_MINUTES,
             CONF_FULL_UPDATE_INTERVAL_MINUTES: DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
+            CONF_POST_ACTIVITY_HOLD_MINUTES: DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
         }
 
         result = await flow.async_step_init(
@@ -98,6 +101,7 @@ def test_options_flow_defaults_to_adaptive_and_saves_options() -> None:
                 CONF_CONNECTION_MODE: CONNECTION_MODE_STAY_CONNECTED,
                 CONF_POLL_INTERVAL_MINUTES: 5,
                 CONF_FULL_UPDATE_INTERVAL_MINUTES: 0,
+                CONF_POST_ACTIVITY_HOLD_MINUTES: 0,
             }
         )
         assert result["type"] == "create_entry"
@@ -105,6 +109,7 @@ def test_options_flow_defaults_to_adaptive_and_saves_options() -> None:
             CONF_CONNECTION_MODE: CONNECTION_MODE_STAY_CONNECTED,
             CONF_POLL_INTERVAL_MINUTES: 5,
             CONF_FULL_UPDATE_INTERVAL_MINUTES: 0,
+            CONF_POST_ACTIVITY_HOLD_MINUTES: 0,
         }
 
     asyncio.run(run())
@@ -120,6 +125,7 @@ def test_options_flow_uses_existing_options_as_defaults() -> None:
                 CONF_CONNECTION_MODE: CONNECTION_MODE_STAY_CONNECTED,
                 CONF_POLL_INTERVAL_MINUTES: 1,
                 CONF_LOG_SAMPLE_INTERVAL_MINUTES: 60,
+                CONF_POST_ACTIVITY_HOLD_MINUTES: 2,
             },
         )
         form = await DolphinSkimmiOptionsFlow(entry).async_step_init()
@@ -127,6 +133,7 @@ def test_options_flow_uses_existing_options_as_defaults() -> None:
             CONF_CONNECTION_MODE: CONNECTION_MODE_STAY_CONNECTED,
             CONF_POLL_INTERVAL_MINUTES: 1,
             CONF_FULL_UPDATE_INTERVAL_MINUTES: 60,
+            CONF_POST_ACTIVITY_HOLD_MINUTES: 2,
         }
 
     asyncio.run(run())

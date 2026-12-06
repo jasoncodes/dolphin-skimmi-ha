@@ -274,6 +274,7 @@ def make_coordinator(
     mode: str,
     poll_interval: int = 1,
     full_update_interval: int = 30,
+    post_activity_hold_minutes: int = 5,
 ) -> DolphinSkimmiCoordinator:
     """Construct a coordinator without requiring a host Bluetooth manager."""
     with patch(
@@ -287,6 +288,7 @@ def make_coordinator(
             mode=mode,
             poll_interval_minutes=poll_interval,
             full_update_interval_minutes=full_update_interval,
+            post_activity_hold_minutes=post_activity_hold_minutes,
         )
         # Presentation fixtures inject replies directly, without a live device
         # responding to each write. Transport sequencing has its own tests.
@@ -1273,10 +1275,13 @@ async def test_status_refresh_rearms_derived_stale_deadline(
     await coordinator.async_shutdown()
 
 
+@pytest.mark.parametrize("hold_minutes", [0, 2])
 async def test_adaptive_charging_uses_current_to_hold_and_release(
-    hass: HomeAssistant,
+    hass: HomeAssistant, hold_minutes: int,
 ) -> None:
-    coordinator = make_coordinator(hass, mode=CONNECTION_MODE_ADAPTIVE)
+    coordinator = make_coordinator(
+        hass, mode=CONNECTION_MODE_ADAPTIVE, post_activity_hold_minutes=hold_minutes
+    )
     client = FakeClient()
     with patch(
         "custom_components.dolphin_skimmi.coordinator.establish_connection",
@@ -1292,7 +1297,10 @@ async def test_adaptive_charging_uses_current_to_hold_and_release(
     assert coordinator.connected
     assert LOG_NOTIFY_CHAR in client.notify_callbacks
 
-    for current_ma in (500, 50, 50):
+    for index, current_ma in enumerate((500, 50, 50, 500, 50, 50, 50)):
+        if index == 6:
+            assert coordinator._post_charge_hold_until is not None
+            coordinator._post_charge_hold_until = hass.loop.time() - 1
         coordinator.telemetry.handle_debug_notification(
             None,
             encode_debug_record(
@@ -1302,9 +1310,18 @@ async def test_adaptive_charging_uses_current_to_hold_and_release(
         )
         await complete_followup_snapshot(coordinator)
         await hass.async_block_till_done()
-        if current_ma != 50 or coordinator._adaptive_low_charge_samples < 2:
+        if index == 2 and hold_minutes == 0:
+            assert coordinator._post_charge_hold_until is None
+            break
+        if index < 6:
             assert coordinator.connected
+        if index in (2, 5):
+            assert coordinator.connection_reason == "post_charge"
+            assert coordinator._post_charge_hold_until == pytest.approx(
+                hass.loop.time() + hold_minutes * 60, abs=1
+            )
         if current_ma == 500:
+            assert coordinator._post_charge_hold_until is None
             assert coordinator.telemetry_available("consumption_current")
             assert coordinator.telemetry_available("charge_current")
             assert coordinator.connection_reason == "charging"
@@ -1351,7 +1368,10 @@ async def test_adaptive_holds_full_battery_while_charge_mode_is_set(
     coordinator._handle_protocol_notification(
         None, status_response(charge_flags=release_charge_flags)
     )
-    for index in range(2):
+    for index in range(3):
+        if index == 2:
+            assert coordinator._post_charge_hold_until is not None
+            coordinator._post_charge_hold_until = hass.loop.time() - 1
         coordinator.telemetry.handle_debug_notification(
             None,
             encode_debug_record(
@@ -1361,7 +1381,7 @@ async def test_adaptive_holds_full_battery_while_charge_mode_is_set(
         )
         await complete_followup_snapshot(coordinator)
         await hass.async_block_till_done()
-        assert coordinator.connected is (index == 0)
+        assert coordinator.connected is (index < 2)
 
     assert client.disconnect_calls == 1
     await coordinator.async_shutdown()
@@ -3413,4 +3433,61 @@ async def test_real_poll_writer_serializes_all_six_reads(hass: HomeAssistant) ->
     assert [opcode for kind, opcode in events if kind == "write"] == [
         "1300", "0701", "0d00", "0202", "0202", "0202",
     ]
+    await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize("cycle_type", [0, 5, 8], ids=["cleaning", "pickup", "manual"])
+async def test_post_activity_hold_tracks_idle_transition(
+    hass: HomeAssistant, cycle_type: int,
+) -> None:
+    coordinator = make_coordinator(hass, mode=CONNECTION_MODE_ADAPTIVE, full_update_interval=0)
+    client = FakeClient()
+    coordinator._client = client
+    idle = SystemStatus(7, 1, 45, 0, 0x11, 0, 80)
+    active = SystemStatus(2, 1, 45, cycle_type, 0x11, 0, 80)
+
+    coordinator._handle_system_status(idle)
+    assert coordinator._post_activity_lease is None
+
+    coordinator._handle_system_status(active)
+    coordinator._handle_system_status(idle)
+    first_timer = coordinator._post_activity_cancel
+    assert first_timer is not None
+    coordinator._handle_system_status(idle)
+    assert coordinator._post_activity_cancel is first_timer
+    assert coordinator.connection_reason == "post_activity"
+    await coordinator._async_disconnect_snapshot(reason="test")
+    assert client.is_connected
+
+    coordinator._handle_system_status(active)
+    assert coordinator._post_activity_lease is None
+    coordinator._handle_system_status(idle)
+    assert coordinator._post_activity_cancel is not first_timer
+
+    coordinator._post_activity_cancel()
+    coordinator._expire_post_activity_hold(coordinator.telemetry._wall_clock())
+    assert coordinator._post_activity_lease is None
+    coordinator._handle_system_status(idle)
+    assert coordinator._post_activity_cancel is None
+
+    coordinator._handle_system_status(active)
+    coordinator._handle_system_status(idle)
+    await coordinator.async_disconnect_temporarily()
+    assert not client.is_connected
+    assert coordinator._post_activity_lease is None
+    assert coordinator._post_activity_cancel is None
+    await coordinator.async_shutdown()
+
+
+async def test_zero_post_activity_hold_skips_lease(hass: HomeAssistant) -> None:
+    coordinator = make_coordinator(
+        hass, mode=CONNECTION_MODE_ADAPTIVE, post_activity_hold_minutes=0
+    )
+    coordinator._client = FakeClient()
+
+    coordinator._handle_system_status(SystemStatus(2, 1, 45, 0, 0x11, 0, 80))
+    coordinator._handle_system_status(SystemStatus(7, 1, 45, 0, 0x11, 0, 80))
+
+    assert coordinator._post_activity_lease is None
+    assert coordinator._post_activity_cancel is None
     await coordinator.async_shutdown()

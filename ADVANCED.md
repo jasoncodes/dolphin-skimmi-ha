@@ -60,10 +60,18 @@ The Configure dialog offers four policies. **Adaptive** is the default.
   afterward, including during automatic cleaning or charging.
 - **Adaptive** polls while idle and holds the connection for cleaning or charge
   current above 100 mA. It also holds when charge source indicates charging and
-  battery SoC is at least 100%.
+  battery SoC is at least 100%. After two qualifying low-current battery logs,
+  it keeps the existing connection for the configured post-activity hold and
+  reports `post_charge`. Resumed charging clears the countdown.
 - **Stay connected** keeps the connection and continuous telemetry.
 
 Manual control holds the connection until motion is stopped in every mode.
+In short connection modes, a session that observes manual control, pickup, or
+cleaning followed by idle stays connected for the configured hold (`post_activity`).
+**Post-activity connection hold** sets the duration for both holds. It defaults
+to five minutes, and zero disables both.
+Ordinary polls do not extend the hold. New activity starts a fresh countdown
+when it ends.
 Temporary disconnect releases an intentionally held BLE session for 30 seconds.
 It is unavailable during ordinary short snapshots or while disconnected.
 **Update quick** requests a snapshot in every mode.
@@ -76,7 +84,8 @@ is cleared if the connection drops or Temporary disconnect is pressed.
 Connection status reports the current BLE transport state. Connection reason
 reports the highest-priority connection assertion, including `stay_connected`,
 `manual` (including pickup), `temporary`, `full_update`, `quick_update`, `cleaning`,
-`recovery`, `charged`, `charging`, `charging_full_update`, `config`, `poll`, `reconnect`, or `none`.
+`recovery`, `charged`, `charging`, `charging_full_update`, `post_charge`,
+`post_activity`, `config`, `poll`, `reconnect`, or `none`.
 
 Missing telemetry replies, snapshot timeouts, zero SoC, or implausible battery
 voltage start a five-minute recovery hold on the existing connection. Recovery

@@ -23,10 +23,12 @@ from .const import (
     CONF_FULL_UPDATE_INTERVAL_MINUTES,
     CONF_LOG_SAMPLE_INTERVAL_MINUTES,
     CONF_POLL_INTERVAL_MINUTES,
+    CONF_POST_ACTIVITY_HOLD_MINUTES,
     CONNECTION_MODE_ADAPTIVE,
     CONNECTION_MODES,
     DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
     DEFAULT_POLL_INTERVAL_MINUTES,
+    DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
     DISPLAY_NAME,
     DOMAIN,
     NUS_SERVICE_UUID,
@@ -136,6 +138,13 @@ class DolphinSkimmiOptionsFlow(OptionsFlow):
                             DEFAULT_POLL_INTERVAL_MINUTES,
                         ),
                     ): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+                    vol.Required(
+                        CONF_POST_ACTIVITY_HOLD_MINUTES,
+                        default=self._config_entry.options.get(
+                            CONF_POST_ACTIVITY_HOLD_MINUTES,
+                            DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
+                        ),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=1440)),
                     vol.Required(
                         CONF_FULL_UPDATE_INTERVAL_MINUTES,
                         default=self._config_entry.options.get(

@@ -26,7 +26,11 @@
         "data": {
           "connection_mode": "Mode",
           "poll_interval_minutes": "Polling interval (minutes)",
-          "full_update_interval_minutes": "Full update interval (minutes)"
+          "full_update_interval_minutes": "Full update interval (minutes)",
+          "post_activity_hold_minutes": "Post-activity connection hold (minutes)"
+        },
+        "data_description": {
+          "post_activity_hold_minutes": "Keep Bluetooth connected after cleaning, manual control, or pickup ends, or after charging tapers off in Adaptive mode. Set to 0 to disable both holds."
         }
       }
     }

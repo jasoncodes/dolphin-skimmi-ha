@@ -30,9 +30,11 @@ async def async_setup_entry(
         CONF_FULL_UPDATE_INTERVAL_MINUTES,
         CONF_LOG_SAMPLE_INTERVAL_MINUTES,
         CONF_POLL_INTERVAL_MINUTES,
+        CONF_POST_ACTIVITY_HOLD_MINUTES,
         CONNECTION_MODE_ADAPTIVE,
         DEFAULT_FULL_UPDATE_INTERVAL_MINUTES,
         DEFAULT_POLL_INTERVAL_MINUTES,
+        DEFAULT_POST_ACTIVITY_HOLD_MINUTES,
     )
     from .coordinator import DolphinSkimmiCoordinator
 
@@ -45,6 +47,9 @@ async def async_setup_entry(
         ),
         poll_interval_minutes=entry.options.get(
             CONF_POLL_INTERVAL_MINUTES, DEFAULT_POLL_INTERVAL_MINUTES
+        ),
+        post_activity_hold_minutes=entry.options.get(
+            CONF_POST_ACTIVITY_HOLD_MINUTES, DEFAULT_POST_ACTIVITY_HOLD_MINUTES
         ),
         full_update_interval_minutes=entry.options.get(
             CONF_FULL_UPDATE_INTERVAL_MINUTES,
