@@ -161,6 +161,23 @@ does not automatically reboot in response to firmware messages. These events
 do not require DEBUG logging, change the connection policy, or replay messages
 missed while disconnected. The decoder only emits complete, structured records.
 
+## Firmware update availability
+
+The Firmware update entity replaces the Software version sensor. It shows the
+installed version reported over Bluetooth and checks Maytronics' shared Skimmi
+firmware catalogue every six hours over HTTPS. All discovered Skimmi devices
+use device type `0x64`, matching the catalogue's `64/SM` path. No account is
+required. Install firmware updates through the Maytronics app.
+
+The installed version is retained between Bluetooth sessions and restored after
+Home Assistant restarts. Before the first version report, the update state is
+unknown. A failed or invalid catalogue response makes the entity unavailable
+until a successful check. Catalogue checks do not connect to the robot.
+
+Existing `sensor.<device>_software_version` references need to change to
+`update.<device>_firmware`. The version is its `installed_version` attribute.
+The obsolete sensor registry entry is removed when the integration reloads.
+
 ## Restarting over Bluetooth
 
 Use the **Reboot** configuration button or the interactive CLI command

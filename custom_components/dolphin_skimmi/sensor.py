@@ -20,6 +20,7 @@ from homeassistant.const import (
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.typing import StateType
@@ -69,6 +70,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up all shared telemetry sensors."""
     coordinator: DolphinSkimmiCoordinator = entry.runtime_data
+    registry = er.async_get(hass)
+    old_entity_id = registry.async_get_entity_id(
+        "sensor", "dolphin_skimmi", f"{entry.entry_id}_software_version"
+    )
+    if old_entity_id is not None:
+        registry.async_remove(old_entity_id)
     async_add_entities(
         [
             DolphinSkimmiTelemetrySensor(

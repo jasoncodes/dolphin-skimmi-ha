@@ -61,6 +61,9 @@ To use the Maytronics app while Home Assistant is holding the connection,
 press **Temporary disconnect** and open the app within 30 seconds. If you
 often use the app, choose **On demand** in the integration’s settings.
 
+Home Assistant checks for firmware updates online every six hours. Install
+updates through the Maytronics app.
+
 ## Troubleshooting
 
 - **Skimmi doesn’t appear during setup.** Close the app, wake the robot,

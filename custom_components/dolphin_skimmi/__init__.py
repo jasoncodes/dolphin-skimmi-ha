@@ -69,6 +69,7 @@ async def async_setup_entry(
             Platform.EVENT,
             Platform.NUMBER,
             Platform.SENSOR,
+            Platform.UPDATE,
             Platform.VACUUM,
         ],
     )
@@ -115,6 +116,7 @@ async def async_unload_entry(
             Platform.EVENT,
             Platform.NUMBER,
             Platform.SENSOR,
+            Platform.UPDATE,
             Platform.VACUUM,
         ],
     )

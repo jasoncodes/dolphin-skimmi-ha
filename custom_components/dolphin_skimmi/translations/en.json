@@ -93,6 +93,9 @@
     "event": {
       "motor_fault": {"name": "Motor fault", "event_types": {"motor_fault": "Motor fault"}}
     },
+    "update": {
+      "firmware": {"name": "Firmware"}
+    },
     "sensor": {
       "connection_reason": {"name": "Connection reason"},
       "battery_voltage": {"name": "Battery voltage"},
