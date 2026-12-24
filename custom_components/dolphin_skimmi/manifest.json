@@ -1,10 +1,13 @@
 {
   "domain": "dolphin_skimmi",
   "name": "Dolphin Skimmi",
-  "version": "0.1.0",
+  "codeowners": ["@jasoncodes"],
   "config_flow": true,
   "dependencies": ["bluetooth_adapters"],
+  "documentation": "https://github.com/jasoncodes/dolphin-skimmi-ha",
   "integration_type": "device",
   "iot_class": "local_push",
-  "loggers": ["dolphin_skimmi"]
+  "issue_tracker": "https://github.com/jasoncodes/dolphin-skimmi-ha/issues",
+  "loggers": ["dolphin_skimmi"],
+  "version": "0.1.0"
 }

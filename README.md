@@ -17,6 +17,17 @@ Close the Maytronics app so it releases the robot’s Bluetooth connection.
 
 ## Installation
 
+### HACS
+
+1. In [HACS](https://www.hacs.xyz/), open the **⋮** menu and choose
+   **Custom repositories**.
+2. Enter `https://github.com/jasoncodes/dolphin-skimmi-ha`, select
+   **Integration** as the type, and choose **Add**.
+3. Search HACS for **Dolphin Skimmi**, open it, and choose **Download**.
+4. Restart Home Assistant, then follow the pairing steps below.
+
+### Manual installation
+
 Copy the [dolphin_skimmi folder](custom_components/dolphin_skimmi) into
 `config/custom_components/` and restart Home Assistant. You should have
 `config/custom_components/dolphin_skimmi/manifest.json`.
