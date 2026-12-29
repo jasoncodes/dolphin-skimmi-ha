@@ -349,7 +349,10 @@ async def test_setup_creates_all_entities_with_stable_metadata(
     assert hass.states.get(STOP_BUTTON_ENTITY_ID).state == "unknown"
     assert hass.states.get("vacuum.skimmi01").state == "unknown"
     assert hass.states.get("vacuum.skimmi01").attributes["supported_features"] == int(
-        VacuumEntityFeature.STATE | VacuumEntityFeature.START | VacuumEntityFeature.STOP
+        VacuumEntityFeature.STATE
+        | VacuumEntityFeature.START
+        | VacuumEntityFeature.STOP
+        | VacuumEntityFeature.RETURN_HOME
     )
     assert {
         entity_id: hass.states.get(entity_id).state for entity_id in NUMBER_ENTITY_IDS
@@ -2480,9 +2483,19 @@ async def test_manual_actions_publish_commands_and_vacuum_stop_exits_manual(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.parametrize(
+    ("domain", "service", "service_data"),
+    [
+        (DOMAIN, "pickup_control", {"action": "come_over"}),
+        ("vacuum", "return_to_base", {}),
+    ],
+)
 async def test_pickup_service_enters_pickup_and_sends_one_movement_frame(
     hass: HomeAssistant,
     monkeypatch,
+    domain: str,
+    service: str,
+    service_data: dict[str, str],
 ) -> None:
     monkeypatch.setattr(
         "custom_components.dolphin_skimmi.control.PICKUP_MODE_SETTLE_SECONDS",
@@ -2502,9 +2515,9 @@ async def test_pickup_service_enters_pickup_and_sends_one_movement_frame(
 
     pickup = asyncio.create_task(
         hass.services.async_call(
-            DOMAIN,
-            "pickup_control",
-            {"entity_id": "vacuum.skimmi01", "action": "come_over"},
+            domain,
+            service,
+            {"entity_id": "vacuum.skimmi01", **service_data},
             blocking=True,
         )
     )

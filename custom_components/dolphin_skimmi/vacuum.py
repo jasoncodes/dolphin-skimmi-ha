@@ -71,6 +71,7 @@ class DolphinSkimmiVacuum(DolphinSkimmiEntity, StateVacuumEntity):
         VacuumEntityFeature.STATE
         | VacuumEntityFeature.START
         | VacuumEntityFeature.STOP
+        | VacuumEntityFeature.RETURN_HOME
     )
 
     def __init__(
@@ -108,6 +109,11 @@ class DolphinSkimmiVacuum(DolphinSkimmiEntity, StateVacuumEntity):
     @override
     async def async_stop(self, **kwargs: Any) -> None:
         await self.coordinator.async_stop_cleaning()
+
+    @override
+    async def async_return_to_base(self, **kwargs: Any) -> None:
+        """Run the Come Over pickup action."""
+        await self.async_pickup_control(action="come_over")
 
     async def async_manual_control(
         self,

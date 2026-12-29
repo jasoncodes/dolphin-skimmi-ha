@@ -49,7 +49,7 @@ Open the device page to see the battery level, cleaning status, and controls.
 | Start a normal clean | Press **Start** on the vacuum entity to run Eco with the robot’s current settings. |
 | Choose a program | Press **Start: Eco**, **Start: Edge Free**, **Start: Edge Only**, or **Start: Leaves Capture**. Each starts immediately. |
 | Change the Eco schedule | Set the cleaning duration, daytime delay, and nighttime delay in minutes. Changes are written to the robot immediately. |
-| Bring the skimmer closer | Use **Pickup: Spin** to aim it, then **Pickup: Come over**. Use **Pickup: Cancel** to stop pickup. |
+| Bring the skimmer closer | Use **Pickup: Spin** to aim it, then **Pickup: Come over** or the vacuum’s **Return to dock** action (`vacuum.return_to_base`). Use **Pickup: Cancel** to stop pickup. |
 | Stop the robot | Press **Stop** to end cleaning, manual driving, or pickup. |
 
 Only Eco provides an estimated finish time. Stop the other programs manually.
