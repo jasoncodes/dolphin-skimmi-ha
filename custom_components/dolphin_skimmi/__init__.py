@@ -40,6 +40,7 @@ async def async_setup_entry(
 
     coordinator = DolphinSkimmiCoordinator(
         hass,
+        config_entry_id=entry.entry_id,
         address=entry.data[CONF_ADDRESS],
         title=entry.title,
         advertised_name=entry.unique_id,

@@ -285,6 +285,7 @@ def make_coordinator(
     ):
         coordinator = DolphinSkimmiCoordinator(
             hass,
+            config_entry_id=make_entry().entry_id,
             address=ADDRESS,
             title=TITLE,
             mode=mode,

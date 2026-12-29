@@ -97,6 +97,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self,
         hass: HomeAssistant,
         *,
+        config_entry_id: str,
         address: str,
         title: str,
         advertised_name: str | None = None,
@@ -115,6 +116,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             poll_method=self._async_poll_device,
             connectable=True,
         )
+        self._config_entry_id = config_entry_id
         self.title = title
         self.configured_address = address
         self._advertised_name = advertised_name if advertised_name != address else None
@@ -2276,8 +2278,17 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     @callback
     def _handle_debug_message(self, record: DebugLogMessage) -> None:
         """Expose received firmware messages for user-defined automations."""
-        device = dr.async_get(self.hass).async_get_device(
-            connections={(dr.CONNECTION_BLUETOOTH, self.configured_address)}
+        registry = dr.async_get(self.hass)
+        connection = (dr.CONNECTION_BLUETOOTH, self.configured_address)
+        device = next(
+            (
+                device
+                for device in dr.async_entries_for_config_entry(
+                    registry, self._config_entry_id
+                )
+                if connection in device.connections
+            ),
+            None,
         )
         self.hass.bus.async_fire(
             EVENT_DEBUG_MESSAGE,
