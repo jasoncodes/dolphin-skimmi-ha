@@ -111,7 +111,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
             hass=hass,
             logger=_LOGGER,
             address=address,
-            mode=BluetoothScanningMode.ACTIVE,
+            mode=BluetoothScanningMode.PASSIVE,
             needs_poll_method=self._needs_poll,
             poll_method=self._async_poll_device,
             connectable=True,
