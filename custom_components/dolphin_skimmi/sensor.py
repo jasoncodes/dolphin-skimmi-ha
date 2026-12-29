@@ -23,7 +23,9 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
+from homeassistant.util import dt as dt_util
 
 from .coordinator import DolphinSkimmiCoordinator
 from .entity import DolphinSkimmiEntity
@@ -78,7 +80,11 @@ async def async_setup_entry(
         registry.async_remove(old_entity_id)
     async_add_entities(
         [
-            DolphinSkimmiTelemetrySensor(
+            (
+                DolphinSkimmiCycleCompletionSensor
+                if key == SensorKey.CYCLE_COMPLETION_TIME
+                else DolphinSkimmiTelemetrySensor
+            )(
                 coordinator,
                 entry,
                 key,
@@ -187,6 +193,29 @@ class DolphinSkimmiTelemetrySensor(DolphinSkimmiEntity, SensorEntity):
     def native_value(self) -> StateType:
         """Return the native value, including ``None`` for healthy unknown data."""
         return self.coordinator.telemetry_value(self._key)
+
+
+class DolphinSkimmiCycleCompletionSensor(DolphinSkimmiTelemetrySensor, RestoreEntity):
+    """Restore a completion timestamp only after checking the robot's counter."""
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        state = await self.async_get_last_state()
+        if state is None:
+            return
+        counter = state.attributes.get("cleaning_cycle_counter")
+        completion = dt_util.parse_datetime(state.state)
+        if type(counter) is int and completion is not None and completion.tzinfo is not None:
+            self.coordinator.telemetry.restore_cycle_completion(completion, counter)
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, object]:
+        counter = self.coordinator.telemetry.cycle_completion_counter
+        if counter is None or self.native_value is None:
+            return {}
+        return {"cleaning_cycle_counter": counter}
 
 
 class DolphinSkimmiChargeCurrentDiagnosticSensor(DolphinSkimmiEntity, SensorEntity):

@@ -390,6 +390,8 @@ class TelemetryEngine:
         self._previous_cycle_duration: int | None = None
         self._cycle_estimate_valid = False
         self._cycle_active_seen = False
+        self._saved_completion: tuple[datetime, int] | None = None
+        self.cycle_completion_counter: int | None = None
         self._cycle_continuity: _CycleContinuity | None = None
         self._reconnect_status: SystemStatus | None = None
         self._reconnect_cleaning_cycle_counter: int | None = None
@@ -966,6 +968,28 @@ class TelemetryEngine:
         )
         task.add_done_callback(lambda _task: lease.release())
 
+    def restore_cycle_completion(self, completion: datetime, counter: int) -> None:
+        """Wait for device info unless it arrived during entity setup."""
+        self._saved_completion = (completion, counter)
+        current = self._values.get(SensorKey.CLEANING_CYCLE_COUNTER)
+        if isinstance(current, int):
+            self._check_saved_completion(current)
+
+    def _check_saved_completion(self, counter: int) -> None:
+        if self._saved_completion is None:
+            return
+        completion, saved_counter = self._saved_completion
+        self._saved_completion = None
+        if counter != saved_counter or self._values.get(SensorKey.CYCLE_COMPLETION_TIME):
+            return
+        self._publish(
+            SensorKey.CYCLE_COMPLETION_TIME,
+            completion,
+            available=True,
+            source="poll",
+            received_at=self._wall_clock(),
+        )
+
     def _accept_device_info(self, info: DeviceInfoTelemetry) -> None:
         received_at = self._wall_clock()
         for key, value in {
@@ -980,6 +1004,13 @@ class TelemetryEngine:
         if self._cycle_continuity is not None:
             self._reconnect_cleaning_cycle_counter = info.cleaning_cycle_counter
             self._reconcile_cycle_continuity()
+        self._check_saved_completion(info.cleaning_cycle_counter)
+        if (
+            self._cycle_estimate_valid
+            and self._previous_operating_state in {"initializing", "active", "finishing"}
+            and self._values.get(SensorKey.CYCLE_COMPLETION_TIME) is not None
+        ):
+            self.cycle_completion_counter = info.cleaning_cycle_counter
         self._recovery_response("1300")
         if self._on_device_info is not None:
             self._on_device_info(info)
@@ -1178,7 +1209,7 @@ class TelemetryEngine:
         elif previous_state is None:
             # A first active report may be a reconnect snapshot; its leading
             # edge was not observed and cannot seed an estimate.
-            if state == "active":
+            if state == "active" and self._values.get(SensorKey.CYCLE_COMPLETION_TIME) is None:
                 self._invalidate_cycle_completion(received_at)
         elif previous_state == state:
             pass
@@ -1301,6 +1332,13 @@ class TelemetryEngine:
     ) -> None:
         previous_value = self._values[key]
         previously_available = self._available[key]
+        if key == SensorKey.CYCLE_COMPLETION_TIME:
+            counter = self._values.get(SensorKey.CLEANING_CYCLE_COUNTER)
+            self.cycle_completion_counter = (
+                counter if value is not None and isinstance(counter, int) else None
+            )
+            if value is not None:
+                self._saved_completion = None
         self._values[key] = value
         self._available[key] = available
         self._sources[key] = source

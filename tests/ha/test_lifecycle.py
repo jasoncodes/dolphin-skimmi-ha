@@ -3671,3 +3671,31 @@ async def test_zero_post_activity_hold_skips_lease(hass: HomeAssistant) -> None:
     assert coordinator._post_activity_lease is None
     assert coordinator._post_activity_cancel is None
     await coordinator.async_shutdown()
+
+
+@pytest.mark.parametrize("counter", [1785, 1786])
+async def test_restore_cycle_completion(hass, counter):
+    from homeassistant.core import State
+    from pytest_homeassistant_custom_component.common import mock_restore_cache
+
+    entity_id = "sensor.skimmi01_cycle_completion_time"
+    timestamp = "2026-12-29T08:11:19+00:00"
+    mock_restore_cache(
+        hass, [State(entity_id, timestamp, {"cleaning_cycle_counter": 1785})]
+    )
+    entry = make_entry()
+    with patch.object(
+        DolphinSkimmiCoordinator, "async_start", return_value=lambda: None
+    ):
+        await setup_entry(hass, entry)
+    engine = entry.runtime_data.telemetry
+    assert engine.values[SensorKey.CYCLE_COMPLETION_TIME] is None
+    engine._accept_device_info(DeviceInfoTelemetry(1, 0, counter, 4))
+    restored = engine.values[SensorKey.CYCLE_COMPLETION_TIME]
+    assert (restored.isoformat() if restored else None) == (
+        timestamp if counter == 1785 else None
+    )
+    engine._accept_device_info(DeviceInfoTelemetry(1, 0, 1787, 4))
+    assert engine.cycle_completion_counter == (1785 if counter == 1785 else None)
+    assert engine.values[SensorKey.CYCLE_COMPLETION_TIME] == restored
+    await hass.config_entries.async_unload(entry.entry_id)
