@@ -120,7 +120,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         self.title = title
         self.configured_address = address
         self._advertised_name = advertised_name if advertised_name != address else None
-        self.mode = mode
+        self._connection_mode = mode
         self._client: BleakClient | None = None
         self._notify_subscriptions: dict[int, set[str]] = {}
         self._connection_manager = ConnectionLifecycleManager(
@@ -255,17 +255,17 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     @property
     def short_connection_mode(self) -> bool:
         """Return whether idle connections should be released."""
-        return self.mode != CONNECTION_MODE_STAY_CONNECTED
+        return self._connection_mode != CONNECTION_MODE_STAY_CONNECTED
 
     @property
     def scheduled_polling(self) -> bool:
         """Return whether disconnected snapshots should run on a timer."""
-        return self.mode in {CONNECTION_MODE_POLLING, CONNECTION_MODE_ADAPTIVE}
+        return self._connection_mode in {CONNECTION_MODE_POLLING, CONNECTION_MODE_ADAPTIVE}
 
     @property
     def holds_automatic_activity(self) -> bool:
         """Return whether automatic activity promotes a snapshot session."""
-        return self.mode == CONNECTION_MODE_ADAPTIVE
+        return self._connection_mode == CONNECTION_MODE_ADAPTIVE
 
     @property
     def controls_enabled(self) -> bool:
@@ -287,7 +287,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         """Offer transport release only for intentionally held BLE sessions."""
         if not self.connected:
             return False
-        if self.mode == CONNECTION_MODE_STAY_CONNECTED:
+        if self._connection_mode == CONNECTION_MODE_STAY_CONNECTED:
             return True
         return self.short_connection_mode and (
             self._connection_manager.persistent_held
@@ -329,7 +329,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
     @property
     def connection_reason(self) -> str:
         """Return the highest-priority reason for the connection assertion."""
-        if self.mode == CONNECTION_MODE_STAY_CONNECTED:
+        if self._connection_mode == CONNECTION_MODE_STAY_CONNECTED:
             return "stay_connected"
 
         if self._connection_manager.manual_held:
@@ -1107,7 +1107,7 @@ class DolphinSkimmiCoordinator(ActiveBluetoothDataUpdateCoordinator[None]):
         _LOGGER.info(
             "%s: connected through Home Assistant Bluetooth using %s mode (%s)",
             self.title,
-            self.mode,
+            self._connection_mode,
             self._connection_manager.describe(),
         )
         if self.short_connection_mode and self._snapshot_requested_at is not None:

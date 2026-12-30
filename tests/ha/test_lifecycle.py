@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from bleak import BleakError
+from homeassistant.components.bluetooth import BluetoothScanningMode
 from homeassistant.components.vacuum.const import VacuumEntityFeature
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
@@ -671,6 +672,10 @@ async def test_scanner_history_recovers_rotated_address(
                 poll.assert_called_once_with()
                 assert hass.states.get("sensor.skimmi01_advertisement_rssi").state == "-71"
 
+        assert all(
+            call.args[3] is BluetoothScanningMode.PASSIVE
+            for call in register.call_args_list
+        )
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
     (original_cancel if ambiguous else new_cancel).assert_called_once_with()
